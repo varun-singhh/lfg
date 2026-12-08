@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LFG — Setup</title>
+<style>
+  :root { color-scheme: light dark; --page:#f6f8fc; --surface:#fff; --text:#0e1729; --muted:#66738c; --line:rgba(18,38,82,.12); --blue:#2563eb; }
+  @media (prefers-color-scheme: dark) { :root { --page:#070b14; --surface:#0d1424; --text:#e6ebf5; --muted:#8190aa; --line:rgba(148,178,255,.14); --blue:#3b82f6; } }
+  * { box-sizing:border-box; } body { margin:0; min-height:100vh; display:grid; place-items:center; padding:32px; font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:var(--page); color:var(--text); }
+  main { width:min(620px,100%); background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:28px; }
+  h1 { margin:0 0 8px; font-size:24px; } p { color:var(--muted); }
+  pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:190px; overflow:auto; background:rgba(127,127,127,.08); padding:12px; border-radius:10px; font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; margin-top:18px; }
+  button { font:inherit; font-size:13px; font-weight:600; padding:8px 13px; border-radius:9px; border:1px solid var(--line); background:var(--surface); color:var(--text); cursor:pointer; }
+  button.primary { background:var(--blue); border-color:transparent; color:white; }
+  .note { font-size:12px; margin-top:18px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>LFG couldn’t start its local engine</h1>
+  <p>Your existing LFG data is untouched. Fix the issue below, then retry. You can also keep using <code>lfg ui</code> in a browser.</p>
+  <pre id="error">Starting…</pre>
+  <div class="row">
+    <button class="primary" id="retry">Retry</button>
+    <button id="log">Show engine log</button>
+    <button id="quit">Quit</button>
+  </div>
+  <p class="note">For development, set <code>LFG_DESKTOP_LFG</code> to the <code>plugin/bin/lfg</code> path, or install LFG into <code>~/.lfg</code>.</p>
+</main>
+<script>
+  const err = window.__LFG_STARTUP_ERROR__ || "Unknown startup error";
+  document.getElementById("error").textContent = err;
+  const call = (cmd, args) => window.__TAURI__?.core.invoke(cmd, args);
+  document.getElementById("retry").onclick = async () => {
+    const b = document.getElementById("retry"); b.disabled = true; b.textContent = "Starting…";
+    try { await call("retry_engine"); }
+    catch (e) { document.getElementById("error").textContent = String(e); b.disabled = false; b.textContent = "Retry"; }
+  };
+  document.getElementById("log").onclick = () => call("reveal_engine_log");
+  document.getElementById("quit").onclick = () => call("quit_app");
+</script>
+</body>
+</html>

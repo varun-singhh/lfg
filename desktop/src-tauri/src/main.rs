@@ -1,0 +1,463 @@
+mod dialogs;
+mod engine;
+mod notifications;
+mod spark;
+mod tray;
+mod workspaces;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::thread;
+use std::time::Duration;
+
+use serde_json::Value;
+use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::{
+    webview::WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WindowEvent,
+};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
+
+use engine::Engine;
+
+static QUITTING: AtomicBool = AtomicBool::new(false);
+static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(true);
+static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+
+fn main() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_window(app);
+        }))
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            retry_engine,
+            reveal_engine_log,
+            quit_app,
+            open_workspace,
+            close_workspace,
+            list_workspaces,
+            next_workspace_tab,
+            previous_workspace_tab
+        ])
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let _ = APP_HANDLE.set(handle.clone());
+            register_notifications(&handle);
+            match Engine::start() {
+                Ok(engine) => {
+                    let info = engine.info.clone();
+                    let token = engine.token.clone();
+                    handle.manage(Mutex::new(engine));
+                    create_main(&handle, &info, &token)?;
+                    install_menu(&handle)?;
+                    tray::setup(&handle)?;
+                    register_shortcuts(&handle)?;
+                    start_status_thread(handle.clone());
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    create_recovery(&handle, &e)?;
+                }
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building LFG Desktop");
+
+    app.run(|app, event| match event {
+        RunEvent::ExitRequested { .. } => {
+            QUITTING.store(true, Ordering::SeqCst);
+            if let Some(engine) = app.try_state::<Mutex<Engine>>() {
+                if let Ok(mut engine) = engine.lock() {
+                    engine.stop();
+                }
+            }
+        }
+        RunEvent::WindowEvent { label, event, .. } => {
+            if label == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    if !QUITTING.load(Ordering::SeqCst) && CLOSE_TO_TRAY.load(Ordering::SeqCst) {
+                        api.prevent_close();
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.hide();
+                        }
+                    }
+                }
+            } else if label.starts_with("ws-") {
+                // Let a workspace tab close normally; forget it once it is really gone.
+                if let WindowEvent::Destroyed = event {
+                    workspaces::forget_label(app, &label);
+                }
+            }
+        }
+        _ => {}
+    });
+}
+
+/// LFG's keyboard shortcuts, in one place. Each is a native menu item (so it shows in the menu bar and works
+/// from any LFG tab) whose action is sent to the focused tab as an `lfg-shortcut` event. Window actions
+/// (new/close/switch tab) are handled natively.
+const SHORTCUTS: &[(&str, &str, &str, &str)] = &[
+    // (menu, id, label, accelerator)
+    ("app", "settings", "Settings…", "CmdOrCtrl+,"),
+    ("file", "new-session", "New Claude Session", "CmdOrCtrl+N"),
+    ("file", "new-workspace", "Open Repo in New Tab…", "CmdOrCtrl+T"),
+    ("file", "quick-ask", "Quick Ask (from anywhere: ⌘⇧Space)", ""),
+    ("view", "palette", "Command Palette…", "CmdOrCtrl+K"),
+    ("view", "refresh", "Refresh", "CmdOrCtrl+R"),
+    ("view", "sidebar", "Toggle Sidebar", "CmdOrCtrl+\\"),
+    ("view", "terminal", "Toggle Terminal", "CmdOrCtrl+`"),
+    ("view", "shortcuts", "Keyboard Shortcuts", "CmdOrCtrl+/"),
+    ("go", "back", "Back", "CmdOrCtrl+["),
+    ("go", "forward", "Forward", "CmdOrCtrl+]"),
+    ("go", "goto-1", "Sidebar Page 1", "CmdOrCtrl+1"),
+    ("go", "goto-2", "Sidebar Page 2", "CmdOrCtrl+2"),
+    ("go", "goto-3", "Sidebar Page 3", "CmdOrCtrl+3"),
+    ("go", "goto-4", "Sidebar Page 4", "CmdOrCtrl+4"),
+    ("go", "goto-5", "Sidebar Page 5", "CmdOrCtrl+5"),
+    ("go", "goto-6", "Sidebar Page 6", "CmdOrCtrl+6"),
+    ("go", "goto-7", "Sidebar Page 7", "CmdOrCtrl+7"),
+    ("go", "goto-8", "Sidebar Page 8", "CmdOrCtrl+8"),
+    ("go", "goto-9", "Sidebar Page 9", "CmdOrCtrl+9"),
+    ("go", "overview", "Overview", "CmdOrCtrl+Shift+H"),
+    ("go", "power", "Memory & Power", "CmdOrCtrl+Shift+M"),
+];
+
+fn install_menu(app: &AppHandle) -> tauri::Result<()> {
+    let item = |id: &str, label: &str, accel: &str| {
+        let b = MenuItemBuilder::with_id(format!("m-{id}"), label);
+        let b = if accel.is_empty() { b } else { b.accelerator(accel) };
+        b.build(app)
+    };
+    let group = |menu: &str| -> tauri::Result<Vec<tauri::menu::MenuItem<tauri::Wry>>> {
+        SHORTCUTS
+            .iter()
+            .filter(|(m, ..)| *m == menu)
+            .map(|(_, id, label, accel)| item(id, label, accel))
+            .collect()
+    };
+
+    let mut app_menu = SubmenuBuilder::new(app, "LFG").about(None).separator();
+    for it in group("app")? {
+        app_menu = app_menu.item(&it);
+    }
+    let app_menu = app_menu
+        .separator()
+        .services()
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .quit()
+        .build()?;
+
+    let mut file_menu = SubmenuBuilder::new(app, "File");
+    for it in group("file")? {
+        file_menu = file_menu.item(&it);
+    }
+    let close_tab = item("close-tab", "Close Tab", "CmdOrCtrl+W")?;
+    let file_menu = file_menu.separator().item(&close_tab).build()?;
+
+    // Standard text editing: without this menu ⌘C/⌘V/⌘A/⌘Z do nothing in a macOS webview.
+    let edit_menu = SubmenuBuilder::new(app, "Edit")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+
+    let mut view_menu = SubmenuBuilder::new(app, "View");
+    for it in group("view")? {
+        view_menu = view_menu.item(&it);
+    }
+    let view_menu = view_menu.separator().fullscreen().build()?;
+
+    let mut go_menu = SubmenuBuilder::new(app, "Go");
+    for it in group("go")? {
+        go_menu = go_menu.item(&it);
+    }
+    let go_menu = go_menu.build()?;
+
+    let next_tab = item("next-tab", "Show Next Tab", "CmdOrCtrl+Shift+]")?;
+    let prev_tab = item("prev-tab", "Show Previous Tab", "CmdOrCtrl+Shift+[")?;
+    let window_menu = SubmenuBuilder::new(app, "Window")
+        .minimize()
+        .maximize()
+        .separator()
+        .item(&next_tab)
+        .item(&prev_tab)
+        .build()?;
+
+    let menu = MenuBuilder::new(app)
+        .items(&[&app_menu, &file_menu, &edit_menu, &view_menu, &go_menu, &window_menu])
+        .build()?;
+    app.set_menu(menu)?;
+
+    app.on_menu_event(|app, event| {
+        let Some(id) = event.id().as_ref().strip_prefix("m-") else { return };
+        match id {
+            "next-tab" => workspaces::next_tab(app),
+            "prev-tab" => workspaces::previous_tab(app),
+            "close-tab" => {
+                let w = focused_window(app);
+                match w {
+                    Some(w) if w.label().starts_with("ws-") => {
+                        let _ = w.close();
+                    }
+                    _ => {
+                        if let Some(main) = app.get_webview_window("main") {
+                            let _ = main.hide();
+                        }
+                    }
+                }
+            }
+            "quick-ask" => {
+                tray::show_window(app);
+                tray::quick_ask(app);
+            }
+            action => send_shortcut(app, action),
+        }
+    });
+    Ok(())
+}
+
+/// The LFG window the person is looking at: a focused workspace tab, else the main window.
+fn focused_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    app.webview_windows()
+        .into_values()
+        .find(|w| w.is_focused().unwrap_or(false))
+        .or_else(|| app.get_webview_window("main"))
+}
+
+fn send_shortcut(app: &AppHandle, action: &str) {
+    let Some(w) = focused_window(app) else { return };
+    let _ = w.show();
+    let _ = w.set_focus();
+    let action = serde_json::to_string(action).unwrap_or_else(|_| "\"\"".into());
+    let _ = w.eval(format!(
+        "window.dispatchEvent(new CustomEvent('lfg-shortcut', {{ detail: {action} }}))"
+    ));
+}
+
+fn register_notifications(app: &AppHandle) {
+    let _ = app.notification().on_action(|action| {
+        let Some(note) = action.notification() else { return };
+        let extra = note.extra();
+        let label = extra.get("label").and_then(|v| v.as_str()).unwrap_or("");
+        let repo = extra.get("repo").and_then(|v| v.as_str()).unwrap_or("");
+        let href = extra.get("href").and_then(|v| v.as_str()).unwrap_or("");
+        let Some(app) = APP_HANDLE.get() else { return };
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.show();
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+        let payload = serde_json::json!({"label": label, "repo": repo, "href": if href.is_empty() { "#inbox" } else { href }});
+        let _ = app.emit("lfg-notification-click", payload);
+    });
+}
+
+fn create_main(app: &AppHandle, info: &engine::EngineInfo, token: &str) -> tauri::Result<()> {
+    let url: tauri::Url = info.base_url.parse().expect("valid local engine URL");
+    let token_json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".into());
+    let init = format!(
+        "window.__LFG_DESKTOP__ = true; window.__LFG_DESKTOP_TOKEN__ = {token_json}; \
+         window.__LFG_DESKTOP_INFO__ = {};",
+        serde_json::to_string(info).unwrap_or_else(|_| "{}".into())
+    );
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+        .title("LFG")
+        .inner_size(1280.0, 860.0)
+        .min_inner_size(900.0, 620.0)
+        .initialization_script(&init)
+        .tabbing_identifier(workspaces::TAB_GROUP)
+        .build()?;
+    if let Some(w) = app.get_webview_window("main") {
+        dialogs::install(&w);
+    }
+    Ok(())
+}
+
+fn create_recovery(app: &AppHandle, error: &str) -> tauri::Result<()> {
+    let payload = serde_json::to_string(error).unwrap_or_else(|_| "\"\"".into());
+    WebviewWindowBuilder::new(app, "recovery", WebviewUrl::App("recovery.html".into()))
+        .title("LFG — Setup")
+        .inner_size(720.0, 560.0)
+        .initialization_script(&format!("window.__LFG_STARTUP_ERROR__ = {payload};"))
+        .build()?;
+    Ok(())
+}
+
+fn register_shortcuts(app: &AppHandle) -> tauri::Result<()> {
+    let shortcut = Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::Space);
+    let result = app
+        .global_shortcut()
+        .on_shortcut(shortcut, |app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                tray::show_window(app);
+                tray::quick_ask(app);
+            }
+        });
+    if let Err(e) = result {
+        eprintln!("Global Quick Ask shortcut unavailable: {e}");
+    }
+    Ok(())
+}
+
+fn start_status_thread(app: AppHandle) {
+    thread::spawn(move || {
+        let mut last = tray::TrayStatus::default();
+        let mut first = true;
+        let mut last_needs_you = 0u64;
+        loop {
+            if QUITTING.load(Ordering::SeqCst) {
+                break;
+            }
+            // Copy the address and release the lock before the HTTP call, so a tray click never waits on it.
+            let target = {
+                let engine = app.state::<Mutex<Engine>>();
+                let guard = engine.lock();
+                guard.ok().map(|e| (e.info.port, e.token.clone()))
+            };
+            let snapshot = target.and_then(|(port, token)| {
+                engine::get(port, &token, "/api/desktop_status")
+                    .ok()
+                    .and_then(|body| serde_json::from_str::<Value>(&body).ok())
+            });
+            if let Some(d) = snapshot {
+                let pref = |k: &str| d.get("preferences").and_then(|p| p.get(k)).and_then(|v| v.as_bool());
+                if let Some(close) = pref("close_to_tray") {
+                    CLOSE_TO_TRAY.store(close, Ordering::SeqCst);
+                }
+                let num = |k: &str| d.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+                let mem = d.get("memory").cloned().unwrap_or(Value::Null);
+                let floats = |v: Option<&Value>| -> Vec<f64> {
+                    v.and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default()
+                };
+                let text = |v: &Value, k: &str, dflt: &str| {
+                    v.get(k).and_then(|x| x.as_str()).unwrap_or(dflt).to_string()
+                };
+                let status = tray::TrayStatus {
+                    active: num("active_sessions"),
+                    live: num("live_sessions"),
+                    needs_you: num("needs_you"),
+                    memory_level: text(&mem, "level", "normal"),
+                    memory_trend: text(&mem, "trend", "steady"),
+                    memory_series: floats(mem.get("series")),
+                    memory_used_gb: mem.get("used").and_then(|v| v.as_f64()).unwrap_or(0.0) / 1073741824.0,
+                    memory_total_gb: mem.get("total").and_then(|v| v.as_f64()).unwrap_or(0.0) / 1073741824.0,
+                    usage_series: floats(d.get("usage").and_then(|u| u.get("series"))),
+                    usage_today: d.get("usage").and_then(|u| u.get("today")).and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    usage_week: d.get("usage").and_then(|u| u.get("week")).and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    awake: d
+                        .get("power")
+                        .and_then(|p| p.get("active"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                };
+                if first || status != last {
+                    tray::refresh(&app, &status);
+                    last = status.clone();
+                    first = false;
+                }
+                // Desktop notifications only for what waits on the person, and memory alerts.
+                if pref("notifications").unwrap_or(true) && status.needs_you > last_needs_you {
+                    notifications::needs_you(&app, status.needs_you);
+                }
+                last_needs_you = status.needs_you;
+                if pref("memory_alerts").unwrap_or(true) {
+                    if let Some(alert) = mem.get("alert").filter(|a| !a.is_null()) {
+                        let title = text(alert, "title", "Memory pressure");
+                        let body = text(alert, "body", "");
+                        notifications::notify(&app, &title, &body, "", "", "#power");
+                    }
+                }
+            }
+            thread::sleep(Duration::from_secs(5));
+        }
+    });
+}
+
+#[tauri::command]
+fn retry_engine(app: AppHandle) -> Result<(), String> {
+    if app.try_state::<Mutex<Engine>>().is_some() {
+        return Ok(());
+    }
+    match Engine::start() {
+        Ok(engine) => {
+            let info = engine.info.clone();
+            let token = engine.token.clone();
+            app.manage(Mutex::new(engine));
+            create_main(&app, &info, &token).map_err(|e| e.to_string())?;
+            install_menu(&app).map_err(|e| e.to_string())?;
+            tray::setup(&app).map_err(|e| e.to_string())?;
+            register_shortcuts(&app).map_err(|e| e.to_string())?;
+            start_status_thread(app.clone());
+            if let Some(w) = app.get_webview_window("recovery") {
+                let _ = w.close();
+            }
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[tauri::command]
+fn reveal_engine_log(app: AppHandle) {
+    if let Some(engine) = app.try_state::<Mutex<Engine>>() {
+        if let Ok(engine) = engine.lock() {
+            let _ = std::process::Command::new("/usr/bin/open")
+                .arg("-R")
+                .arg(&engine.info.log_path)
+                .spawn();
+            return;
+        }
+    }
+    let home = std::env::var("LFG_HOME").unwrap_or_else(|_| {
+        std::env::var("HOME")
+            .map(|h| format!("{h}/.lfg"))
+            .unwrap_or_default()
+    });
+    let _ = std::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(format!("{home}/desktop/logs/engine.log"))
+        .spawn();
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    QUITTING.store(true, Ordering::SeqCst);
+    app.exit(0);
+}
+
+#[tauri::command]
+fn open_workspace(app: AppHandle, repo: String, branch: String, path: Option<String>) -> Result<Value, String> {
+    workspaces::open(&app, &repo, &branch, path.as_deref().unwrap_or(""))
+}
+
+#[tauri::command]
+fn close_workspace(app: AppHandle, label: String) -> Result<(), String> {
+    workspaces::close(&app, &label)
+}
+
+#[tauri::command]
+fn list_workspaces() -> Value {
+    workspaces::list_json()
+}
+
+#[tauri::command]
+fn next_workspace_tab(app: AppHandle) {
+    workspaces::next_tab(&app);
+}
+
+#[tauri::command]
+fn previous_workspace_tab(app: AppHandle) {
+    workspaces::previous_tab(&app);
+}

@@ -107,7 +107,7 @@ def usage(days=30):
     today = time.strftime("%Y-%m-%d")
     week = time.strftime("%Y-%m-%d", time.localtime(time.time() - 6 * 86400))
     per_day, per_model, unpriced = {}, {}, set()
-    spend = {"today": 0.0, "7d": 0.0, "30d": 0.0}
+    spend = {"today": 0.0, "7d": 0.0, "30d": 0.0, "range": 0.0}
     for f in new.values():
         for day, models in f["days"].items():
             if day < since:
@@ -127,6 +127,7 @@ def usage(days=30):
                 dm["usd"] += usd
                 dd["usd"] += usd
                 mm["usd"] += usd
+                spend["range"] += usd
                 spend["30d"] += usd
                 spend["7d"] += usd if day >= week else 0
                 spend["today"] += usd if day == today else 0

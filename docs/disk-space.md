@@ -12,8 +12,8 @@ Measured on an Apple-silicon Mac (macOS, LFG 0.3, October 2026). Your numbers wi
 
 | What | Size | Notes |
 |---|---|---|
-| LFG source clone | 6 MB | 4 MB of it is git history |
-| LFG's copy in `~/.lfg` (plugin, docs, skills) | 2.3 MB | |
+| LFG source clone | 11 MB | About 3 MB of it is git history, 1.4 MB the README screenshots |
+| LFG's copy in `~/.lfg` (plugin, docs, skills) | 5 MB | Includes the diagram renderer (mermaid, 1.6 MB gzipped), loaded only on pages with a diagram |
 | `uv` and `gh` (Homebrew) | 85 MB | Skipped if you already have them |
 | Python 3.10 for the tools (downloaded by `uv`) | 70 MB | Shared by every `uv` tool |
 | code-review-graph | 440 MB | 350 MB of it is tree-sitter grammars for ~160 languages |

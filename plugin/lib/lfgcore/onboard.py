@@ -24,9 +24,9 @@ FEATURES = {  # id -> what it is and the dashboard pages it adds (page keys are 
     "planning": {"name": "Planning and the code map", "description": "Issues, briefs, plans and the code graph.",
                  "skills": ["grill", "plan", "map"], "pages": ["issues", "code"]},
 }
-ALWAYS = ["todos", "runs", "usage", "skills", "integrations", "settings", "help"]
-NAV_ORDER = ["todos", "runs", "issues", "review", "checks", "code", "insights", "docs", "knowledge", "usage",
-             "skills", "integrations", "settings", "help"]
+ALWAYS = ["inbox", "todos", "conflicts", "runs", "usage", "skills", "integrations", "settings", "help"]
+NAV_ORDER = ["inbox", "todos", "runs", "issues", "review", "conflicts", "checks", "code", "insights", "docs",
+             "knowledge", "usage", "skills", "integrations", "settings", "help"]
 DEFAULT = ["coding"]
 
 

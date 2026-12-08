@@ -29,8 +29,163 @@ from . import sessions as US
 PROJECTS = os.path.join(C.HOME, ".claude", "projects")
 MODES = {"default": "Ask before edits", "acceptEdits": "Accept edits", "plan": "Plan only"}
 MODELS = ("opus", "sonnet", "haiku")
+BUILTIN_MODELS = [  # Claude Code's aliases: each always runs the newest model of its family
+    {"value": a, "label": "%s (latest)" % a.title(), "family": "Latest of each",
+     "description": "Always the newest %s" % a.title()} for a in ("opus", "sonnet", "haiku")
+]
+# Every Claude model by version, newest first in each family (Anthropic's model list, 2026-11-03). Whether your
+# account can run one is decided by Claude when the review starts; `note` says when access is restricted.
+MODEL_CATALOG = [
+    ("Fable", [("claude-fable-5-2", "Fable 5.2", "Most capable widely released model"),
+               ("claude-fable-5-1", "Fable 5.1", ""), ("claude-fable-5", "Fable 5", "")]),
+    ("Mythos", [("claude-mythos-5-2", "Mythos 5.2", "Verified organisations only"),
+                ("claude-mythos-5-1", "Mythos 5.1", "Verified organisations only")]),
+    ("Opus", [("claude-opus-5-5", "Opus 5.5", "Current Opus"), ("claude-opus-5", "Opus 5", ""),
+              ("claude-opus-4-8", "Opus 4.8", ""), ("claude-opus-4-7", "Opus 4.7", ""),
+              ("claude-opus-4-6", "Opus 4.6", "")]),
+    ("Sonnet", [("claude-sonnet-5-5", "Sonnet 5.5", "Current Sonnet"), ("claude-sonnet-5", "Sonnet 5", ""),
+                ("claude-sonnet-4-6", "Sonnet 4.6", "")]),
+    ("Haiku", [("claude-haiku-5-5", "Haiku 5.5", "Current Haiku"), ("claude-haiku-4-5", "Haiku 4.5", "")]),
+]
+
+
+ACCESS_FILE = ("state", "model-access.json")
+_CHECK = {"thread": None}
+
+
+def _access():
+    return C.read_json(C.lfg_path(*ACCESS_FILE), {}) or {}
+
+
+def _probe(model):
+    """Ask your Claude Code for one tiny reply on `model`: ({"ok": bool, "why": str}). Run in an empty folder with no
+    tools, MCP servers, skills, hooks or user settings, and not saved as a session, so it costs a few tokens and
+    leaves nothing behind."""
+    import tempfile
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT") and not k.startswith("MallocStackLogging")}
+    argv = [C.which("claude") or "claude", "-p", "--model", model, "--output-format", "json", "--max-turns", "1",
+            "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands", "--tools", "",
+            "--setting-sources", "project"]
+    with tempfile.TemporaryDirectory(prefix="lfg-model-check-") as tmp:
+        try:
+            cp = subprocess.run(argv, input="Reply with the single word OK.", cwd=tmp, env=env, capture_output=True,
+                                text=True, timeout=180)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return {"ok": False, "why": "no answer (%s)" % type(e).__name__}
+    try:
+        res = json.loads(cp.stdout[cp.stdout.index("{"):]) if "{" in cp.stdout else {}
+    except ValueError:
+        res = {}
+    if cp.returncode == 0 and res and not res.get("is_error"):
+        return {"ok": True, "why": ""}
+    why = str(res.get("result") or cp.stderr or cp.stdout or "it failed").strip().splitlines()
+    return {"ok": False, "why": (why[-1] if why else "it failed")[:240]}
+
+
+def check_models():
+    """Find out which models your Claude Code sign-in can actually run: each versioned model gets one tiny request,
+    a few at a time, in the background. Results are kept in ~/.lfg/state/model-access.json and the pickers then
+    leave out the ones it can't."""
+    if not C.which("claude"):
+        raise Invalid("Claude Code (claude) isn't on PATH")
+    if _CHECK["thread"] and _CHECK["thread"].is_alive():
+        return {"started": False, "running": True}
+    ids = [v for _f, rows in MODEL_CATALOG for v, _l, _n in rows]
+    state = {"running": True, "started": C.now_iso(), "results": _access().get("results") or {}, "total": len(ids),
+             "done": 0}
+    C.ensure_dir(C.lfg_path("state"))
+    C.write_json(C.lfg_path(*ACCESS_FILE), state)
+    lock = threading.Lock()
+
+    def one(m):
+        r = dict(_probe(m), at=C.now_iso())
+        with lock:
+            state["results"][m] = r
+            state["done"] += 1
+            C.write_json(C.lfg_path(*ACCESS_FILE), state)
+
+    def run():
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(one, ids))
+        with lock:
+            state.update(running=False, checked_at=C.now_iso())
+            C.write_json(C.lfg_path(*ACCESS_FILE), state)
+        C.audit("models-checked", {"ok": sorted(k for k, v in state["results"].items() if v.get("ok"))})
+
+    _CHECK["thread"] = threading.Thread(target=run, daemon=True)
+    _CHECK["thread"].start()
+    return {"started": True, "running": True, "total": len(ids)}
+
+
+def model_check_state():
+    a = _access()
+    running = bool(a.get("running")) and bool(_CHECK["thread"] and _CHECK["thread"].is_alive())
+    return {"running": running, "done": a.get("done", 0), "total": a.get("total", 0), "checked_at": a.get("checked_at")}
+
+
+def _models_used():
+    """The model ids you have run through Claude Code here (LFG's usage database), newest use first."""
+    import sqlite3
+    p = C.lfg_path("usage.db")
+    if not os.path.exists(p):
+        return []
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % p, uri=True, timeout=2)
+        try:
+            rows = con.execute("SELECT model FROM usage WHERE model LIKE 'claude-%' GROUP BY model "
+                               "ORDER BY max(ts) DESC").fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return []
+    return [r[0] for r in rows]
+
+
+def models():
+    """Every Claude model by family and version, for picking one explicitly: your account's extra models from
+    Claude Code (~/.claude.json, `additionalModelOptionsCache`; only that key is read), the versioned catalogue,
+    and Claude Code's always-latest aliases. Each says whether your account offers it (`account`) or you've run it
+    before (`used`), which is what can be known without your sign-in token."""
+    used = _models_used()
+    checked = _access().get("results") or {}
+    try:
+        with open(os.path.join(C.HOME, ".claude.json")) as fh:
+            extra = json.load(fh).get("additionalModelOptionsCache") or []
+    except (OSError, ValueError, AttributeError):
+        extra = []
+    out = []
+    for m in extra if isinstance(extra, list) else []:
+        v = str(m.get("value") or "") if isinstance(m, dict) else ""
+        if v and MODEL_ID_OK.match(v):
+            label, desc = str(m.get("label") or v)[:60], str(m.get("description") or "")[:160]
+            head, _, rest = desc.partition("·")
+            if head.strip().startswith(label + " "):  # "Fable 5.1 · Most capable…": the version is in the description
+                label, desc = head.strip(), rest.strip()
+            out.append({"value": v, "label": label + (" · 1M context" if "[1m]" in v else ""),
+                        "family": "Your account", "description": desc,
+                        "account": True, "used": v.split("[")[0] in used})
+    for family, rows in MODEL_CATALOG:
+        for v, label, note in rows:
+            r = checked.get(v)
+            out.append({"value": v, "label": label, "family": family, "description": note, "used": v in used,
+                        "account": any(x["value"].split("[")[0] == v for x in out if x.get("account")),
+                        "access": None if not r else ("yes" if r.get("ok") else "no"),
+                        "why": (r or {}).get("why") or ""})
+    out += [dict(m) for m in BUILTIN_MODELS]
+    known = {x["value"] for x in out}
+    for v in used:  # a model you've run that isn't in the catalogue yet (released after it)
+        if v not in known:
+            label = re.sub(r"(\d)-(\d)", r"\1.\2", v.replace("claude-", "")).replace("-", " ").title()
+            out.append({"value": v, "label": label, "family": "Other",
+                        "description": "", "used": True})
+    return out
+
+
+MODEL_ID_OK = re.compile(r"^[A-Za-z0-9._:-]+(\[[0-9a-z]+\])?$")
 MAX_ITEMS = 600
-SUMMARY_VERSION = 7
+SUMMARY_VERSION = 10
 _LIVE, _LOCK = {}, threading.RLock()
 
 
@@ -45,6 +200,35 @@ def _index_path():
 def _index():
     d = C.read_json(_index_path(), None)
     return d if isinstance(d, dict) else {}
+
+
+def _name(renamed, mine, fallback):
+    """A session's name: its latest rename, wherever it was made (here, `/rename` in Claude Code, the desktop app: all
+    are a custom-title line in the transcript), else the name LFG gave it, else its first message."""
+    return renamed or mine.get("title") or fallback
+
+
+def rename(sid, root, title):
+    """Rename a session the way Claude Code's /rename does: a custom-title line in its transcript, so the terminal's
+    `claude --resume` and the desktop app show the new name too; LFG's index and a live session follow."""
+    if not re.match(r"^[0-9a-f-]{36}$", str(sid or "")):
+        raise Invalid("not a session id")
+    title = _one_line(title)[:90]
+    if not title:
+        raise Invalid("give it a name")
+    live = _LIVE.get(sid)
+    path = transcript(sid, live.root if live else root)
+    if path:
+        line = json.dumps({"type": "custom-title", "customTitle": title, "sessionId": sid}) + "\n"
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND)
+        try:
+            os.write(fd, line.encode())  # one appended line, as Claude Code writes its own
+        finally:
+            os.close(fd)
+    _remember(sid, title=title)
+    if live:
+        live.title = title
+    return {"saved": True, "title": title, "everywhere": bool(path)}
 
 
 def _remember(sid, **kv):
@@ -128,6 +312,40 @@ def _human(ev):
     return isinstance(c, str) or any(isinstance(x, dict) and x.get("type") in ("text", "image") for x in c or [])
 
 
+WT_PATH = re.compile(r"(/[^\s\"'`;|&()]*?(?:\.worktrees|/\.claude/worktrees)/[A-Za-z0-9._-]+)")
+WT_MADE = re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?worktree\s+add\b")
+LFG_WT_NEW = re.compile(r"\blfg\s+worktree\s+new\s+(?:--?[a-z-]+(?:=\S+)?\s+)*([A-Za-z0-9._][A-Za-z0-9._/-]*)")
+
+
+def _wt_note(into, text):
+    """Remember the worktree folders (their names) a path or a command mentions."""
+    for m in WT_PATH.finditer(str(text or "")):
+        name = os.path.basename(m.group(1))
+        if name not in into and len(into) < 12:
+            into.append(name)
+
+
+def _wt_tool(meta, name, inp):
+    """A tool call's worktrees: the files it edits are in one (used); a command that adds one, `lfg worktree new`,
+    or Claude Code's EnterWorktree made one."""
+    if name == "EnterWorktree":
+        n = str(inp.get("name") or inp.get("path") or "").rstrip("/").split("/")[-1]
+        if n and n not in meta["wt_made"]:
+            meta["wt_made"].append(n)
+        return
+    _wt_note(meta["wt_used"], inp.get("file_path") or inp.get("notebook_path"))
+    cmd = str(inp.get("command") or "") if name == "Bash" else ""
+    if not cmd:
+        return
+    if WT_MADE.search(cmd):
+        _wt_note(meta["wt_made"], cmd)
+    for m in LFG_WT_NEW.finditer(cmd):
+        from . import worktree as W
+        n = W.slug(m.group(1))
+        if n not in meta["wt_made"]:
+            meta["wt_made"].append(n)
+
+
 def read(path, limit=MAX_ITEMS):
     """A transcript as display items, oldest first: me / ai / tool (with its result) / skill / note. Subagent
     (sidechain) lines and Claude Code's own bookkeeping are left out.
@@ -136,7 +354,8 @@ def read(path, limit=MAX_ITEMS):
     parentUuid), or Claude Code writes a `rewound` marker. Either way the undone turns are dropped here, as Claude
     Code drops them. (Following parentUuid for the whole file isn't safe: parallel tool calls branch it too.)"""
     items, tools, meta = [], {}, {"title": None, "branch": None, "entry": None, "cwd": None, "model": None,
-                                   "first": None, "updated": None, "skills": [], "files": [], "issues": []}
+                                   "first": None, "updated": None, "skills": [], "files": [], "issues": [],
+                                   "wt_used": [], "wt_made": []}
     if not path or not os.path.exists(path):
         return items, meta
     pos = {}  # each line's uuid -> how many items there were once it was read
@@ -167,6 +386,7 @@ def read(path, limit=MAX_ITEMS):
             meta["branch"] = ev.get("gitBranch") or meta["branch"]
             meta["entry"] = meta["entry"] or ev.get("entrypoint")
             meta["cwd"] = meta["cwd"] or ev.get("cwd")
+            _wt_note(meta["wt_used"], ev.get("cwd"))
             meta["updated"] = ev.get("timestamp") or meta["updated"]
             msg = ev.get("message") or {}
             ts = ev.get("timestamp")
@@ -234,6 +454,7 @@ def read(path, limit=MAX_ITEMS):
                                 "status": "running", "started": ts}
                         if c.get("name") in ("TaskStop", "KillShell", "KillBash"):
                             stops.add(str(inp.get("task_id") or inp.get("shell_id") or inp.get("id") or ""))
+                        _wt_tool(meta, c.get("name"), inp)
                         fp = (c.get("input") or {}).get("file_path") or (c.get("input") or {}).get("notebook_path")
                         if c.get("name") in ("Edit", "MultiEdit", "Write", "NotebookEdit") and fp:
                             it["changes"] = fp
@@ -378,7 +599,15 @@ def where(rid, root):
     for s in listing(rid, root)["sessions"]:
         if s.get("worktree_name"):
             sessions[s["worktree_name"]] = sessions.get(s["worktree_name"], 0) + 1
-    wts = [dict(w, sessions=sessions.get(w["name"], 0)) for w in W.status(root) if w["kind"] != "review"]
+    from . import prreview as PR
+    fixes = PR.worktree_prs(rid)
+    wts = []
+    for w in W.status(root):
+        prs = list(fixes.get(os.path.realpath(w["path"]), []))
+        m = re.match(r"review-pr-(\d+)$", w["name"])
+        if m:
+            prs.insert(0, {"n": int(m.group(1)), "role": "review", "href": PR.review_href(rid, int(m.group(1)))})
+        wts.append(dict(w, sessions=sessions.get(w["name"], 0), prs=prs))
     branches = C.run(["git", "for-each-ref", "refs/heads", "--format=%(refname:short)"], cwd=root,
                      timeout=10).stdout.split()
     return {"branch": C.git_branch(root), "default": W.default_branch(root), "worktrees": wts,
@@ -421,17 +650,26 @@ def listing(rid, root):
     base = folder_for(root)
     files = glob.glob(os.path.join(base, "*.jsonl")) + glob.glob(os.path.join(base + "-worktrees-*", "*.jsonl"))
     cache, idx, changed, out = _summary_cache(), _index(), False, []
-    for p in sorted(files, key=lambda p: -os.path.getmtime(p))[:200]:
-        st = os.stat(p)
+    have = _worktree_names(root)
+    stats = {}
+    for p in files:  # a transcript deleted (or moved to the trash) while this runs is just left out
+        try:
+            stats[p] = os.stat(p)
+        except OSError:
+            continue
+    for p in sorted(stats, key=lambda p: -stats[p].st_mtime)[:200]:
+        st = stats[p]
         key = "v%d:%s:%d:%d" % (SUMMARY_VERSION, p, st.st_mtime, st.st_size)  # a new version rebuilds them all
         s = cache.get(p)
         if not s or s.get("key") != key:
             items, meta = read(p, limit=1)
             s = {"key": key, "title": meta["title"] or _title(meta["first"]) or "Untitled session",
+                 "renamed": meta["title"],
                  "worktree_name": _wt_name(root, meta["cwd"]),
                  "branch": meta["branch"], "entry": meta["entry"], "model": meta["model"], "skills": meta["skills"],
                  "updated": meta["updated"], "cost": _cost(p), "worktree": "-worktrees-" in os.path.dirname(p),
-                 "files": len(meta["files"]), "issues": meta["issues"]}
+                 "files": len(meta["files"]), "issues": meta["issues"],
+                 "wt_used": meta["wt_used"], "wt_made": meta["wt_made"]}
             cache[p], changed = s, True
         sid = os.path.basename(p)[:-6]
         live = _LIVE.get(sid)
@@ -439,8 +677,9 @@ def listing(rid, root):
         out.append(dict({k: v for k, v in s.items() if k != "key"}, id=sid,
                         source="lfg" if mine.get("lfg") else
                         {"claude-desktop": "desktop", "cli": "terminal"}.get(s.get("entry"), "background"),
-                        state=live.state if live else "saved", title=mine.get("title") or s["title"],
-                        mode=(live.mode if live else mine.get("mode")), pr=_pr_for(rid, s.get("branch"))))
+                        state=live.state if live else "saved", title=_name(s.get("renamed"), mine, s["title"]),
+                        mode=(live.mode if live else mine.get("mode")), pr=_pr_for(rid, s.get("branch")),
+                        worktrees=_session_wts(s, have)))
     for sid, live in list(_LIVE.items()):  # a live session whose transcript isn't written yet
         if live.rid == rid and not any(x["id"] == sid for x in out):
             out.insert(0, {"id": sid, "title": live.title, "branch": live.branch, "source": "lfg", "state": live.state,
@@ -450,6 +689,57 @@ def listing(rid, root):
         C.ensure_dir(C.lfg_path("sessions"))
         C.write_json(C.lfg_path("sessions", "list-cache.json"), {k: v for k, v in cache.items() if os.path.exists(k)})
     return {"sessions": out, "modes": MODES, "models": list(MODELS)}
+
+
+def _worktree_names(root):
+    """Names (folder names) of this repo's worktrees other than the main checkout."""
+    from . import worktree as W
+    main = os.path.realpath(C.main_root(root))
+    return {os.path.basename(w["path"].rstrip("/")) for w in W.listing(root) if os.path.realpath(w["path"]) != main}
+
+
+def _session_wts(s, have):
+    """The worktrees a session made or works in: [{name, made, exists}], the one it runs in first."""
+    out = []
+    for name in [s.get("worktree_name")] + list(s.get("wt_made") or []) + list(s.get("wt_used") or []):
+        if name and not any(x["name"] == name for x in out):
+            out.append({"name": name, "made": name in (s.get("wt_made") or []), "exists": name in have})
+    return out
+
+
+def delete(rid, root, sids):
+    """Delete sessions of this project: each transcript (and its folder of subagent and tool output) is moved into
+    ~/.lfg/trash/sessions/<when>/, so Claude Code no longer lists or resumes it but it can still be put back by
+    moving it home. A session running here is left alone."""
+    if not isinstance(sids, list) or not sids:
+        raise Invalid("pick the sessions to delete")
+    base = folder_for(root) if root else ""
+    trash = C.lfg_path("trash", "sessions", time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4])
+    done, skipped = [], []
+    for sid in sids:
+        sid = str(sid)
+        if not re.match(r"^[0-9a-f-]{36}$", sid):
+            skipped.append({"id": sid, "why": "not a session id"})
+            continue
+        lv = _LIVE.get(sid)
+        if lv and lv.state not in ("ended", "saved"):
+            skipped.append({"id": sid, "why": "it's running here: end it first"})
+            continue
+        p = transcript(sid, root)
+        d = os.path.dirname(p) if p else ""
+        if not p or not base or not (d == base or d.startswith(base + "-worktrees-")):
+            skipped.append({"id": sid, "why": "not a session of this project"})
+            continue
+        dest = C.ensure_dir(os.path.join(trash, os.path.basename(d)))
+        os.replace(p, os.path.join(dest, os.path.basename(p)))
+        extra = os.path.join(d, sid)
+        if os.path.isdir(extra):
+            os.replace(extra, os.path.join(dest, sid))
+        _LIVE.pop(sid, None)
+        done.append(sid)
+    if done:
+        C.audit("sessions-deleted", {"repo": rid, "sessions": done, "trash": trash})
+    return {"deleted": len(done), "skipped": skipped, "trash": trash if done else None}
 
 
 LFG_PROMPTS = [  # LFG's own background runs, by how their prompt starts: a readable title instead
@@ -575,7 +865,8 @@ class Live:
         self.pending[ev["request_id"]] = {"id": ev["request_id"], "tool": tool, "kind": kind,
                                           "input": req.get("input") or {},
                                           "description": req.get("description") or "", "at": C.now_iso(),
-                                          "can_remember": kind == "permission" and bool(req.get("permission_suggestions")),
+                                          "can_remember": kind == "permission"
+                                          and bool(req.get("permission_suggestions")),
                                           "raw": req}
         self.state = "needs-you"
         qs = (req.get("input") or {}).get("questions") or []
@@ -583,10 +874,11 @@ class Live:
             "question": ("Claude has %s for you in “%s”" % ("a question" if len(qs) < 2 else "%d questions" % len(qs),
                                                            _one_line(self.title)[:60]),
                          _one_line(str((qs[0] if qs else {}).get("question") or ""))[:140]),
-            "plan": ("Claude's plan is ready in “%s”" % _one_line(self.title)[:60], "Approve it, or say what to change"),
+            "plan": ("Claude's plan is ready in “%s”" % _one_line(self.title)[:60],
+                     "Approve it, or say what to change"),
         }.get(kind, ("Claude needs your OK in “%s”" % _one_line(self.title)[:60], "%s: %s" % (
             tool, _one_line(req.get("description") or json.dumps(req.get("input") or {}))[:120])))
-        N.add("session", head, body, "#sessions/" + self.sid, self.rid)
+        N.add("session", head, body, "#sessions/" + self.sid, self.rid, needs=True)
 
     def _answer(self, rid_, req, allow, message="", remember=False):
         resp = {"behavior": "allow", "updatedInput": req.get("input") or {}} if allow else \
@@ -611,7 +903,8 @@ class Live:
                                                                   answers=_check_answers(raw.get("input"), answers))}
             elif decision == "skip":
                 resp = {"behavior": "deny", "message": "The user skipped these questions without answering. Carry on "
-                        "with your best judgement and say which assumptions you made, or ask again later if it matters."}
+                        "with your best judgement and say which assumptions you made, or ask again later if it "
+                        "matters."}
             else:
                 raise Invalid("answer the questions, or skip them")
             self._respond(request_id, resp)
@@ -849,7 +1142,10 @@ def start(rid, root, text, model=None, mode="default", title="", where=None, att
     if not C.which("claude"):
         raise Invalid("Claude Code (claude) isn't on PATH")
     text = _check(text, attachments)
-    model = model if model in MODELS else None  # none: Claude Code's own default, as the project's setup decides
+    model = str(model or "").strip()  # none: Claude Code's own default, as the project's setup decides
+    if model and (len(model) > 80 or not MODEL_ID_OK.match(model)):
+        raise Invalid("that isn't a model name Claude Code accepts")
+    model = model or None
     mode = mode if mode in MODES else "default"
     sid = str(uuid.uuid4())
     title = _one_line(title or text or "Image")[:90]
@@ -905,6 +1201,40 @@ def resume(rid, root, sid):
     return {"id": sid, "live": True}
 
 
+SID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+
+def find(text, rid, root):
+    """A session to resume from whatever was pasted: its id, `claude --resume <id>`, or its transcript's path.
+    Says whether it belongs to this project (its checkout or a worktree of it), to another project LFG knows, or to
+    a folder LFG doesn't, so the page can open it in the right place."""
+    from . import dash
+    m = SID.search(str(text or ""))
+    if not m:
+        return {"found": False, "why": "That doesn't contain a session ID. One looks like "
+                                       "1a2b3c4d-1a2b-1a2b-1a2b-1a2b3c4d5e6f (Claude Code shows it in /status)."}
+    sid = m.group(0).lower()
+    path = transcript(sid, root)
+    if not path:
+        return {"found": False, "id": sid, "why": "No session with that ID on this computer."}
+    _items, meta = read(path, limit=1)
+    out = {"found": True, "id": sid, "cwd": meta["cwd"], "updated": meta["updated"], "branch": meta["branch"],
+           "title": meta["title"] or _one_line(meta["first"]) or "Untitled session", "live": sid in _LIVE}
+    folder = os.path.dirname(path)
+
+    def belongs(r):
+        base = folder_for(r) if r and os.path.isdir(r) else None
+        return bool(base) and (folder == base or folder.startswith(base + "-worktrees-"))
+    out["here"] = belongs(root)
+    if not out["here"]:
+        for r in dash.repos()["repos"]:
+            if r["id"] != rid and belongs(r.get("root")):
+                out["project"] = {"id": r["id"], "name": r["name"]}
+                break
+    out["folder_exists"] = bool(meta["cwd"]) and os.path.isdir(meta["cwd"])
+    return out
+
+
 def live(sid):
     l_ = _LIVE.get(sid)
     if not l_:
@@ -922,8 +1252,8 @@ def detail(rid, root, sid):
     mine = _index().get(sid) or {}
     from . import headroom as H
     via = l_.via if l_ else ("headroom" if H.base_url(root, use_env=False).rstrip("/") == H.local_url() else "direct")
-    return {"available": True, "id": sid, "items": items, "title": mine.get("title") or meta["title"] or
-            _one_line(meta["first"]) or "New session",
+    return {"available": True, "id": sid, "items": items,
+            "title": _name(meta["title"], mine, _title(meta["first"]) or "New session"),
             "branch": (l_.branch if l_ else None) or meta["branch"], "model": (l_.model if l_ else None) or
             meta["model"] or mine.get("model"), "mode": (l_.mode if l_ else mine.get("mode")) or "default",
             "modes": MODES, "source": "lfg" if mine.get("lfg") else
@@ -937,13 +1267,16 @@ def detail(rid, root, sid):
             "skills": meta["skills"], "via": via, "updated": meta["updated"], "files": meta["files"],
             "issues": meta["issues"], "pr": _pr_for(rid, (l_.branch if l_ else None) or meta["branch"]),
             "worktree_name": _wt_name(root, l_.root if l_ else meta["cwd"]),
+            "worktrees": _session_wts({"worktree_name": _wt_name(root, l_.root if l_ else meta["cwd"]),
+                                       "wt_made": meta["wt_made"], "wt_used": meta["wt_used"]},
+                                      _worktree_names(root) if root else set()),
             "activity": activity(path, meta.get("activity") or [], bool(l_ and l_.state not in ("ended", "saved")))}
 
 
 EDIT_TOOLS = ("Edit", "MultiEdit", "Write", "NotebookEdit")
 
 
-def changes(rid, root, sid):
+def changes(rid, root, sid, into=""):
     """Every file this session changed, as diffs: Claude Code keeps the exact patch of each Edit and the content of
     each new file in its transcript, so this is what the session itself did (not what git shows now, which can mix in
     other sessions and your own edits). Edits that were denied, failed or rewound are left out. One file's edits stay
@@ -962,6 +1295,7 @@ def changes(rid, root, sid):
               for it in items if it.get("k") == "tool" and it.get("name") == "Bash" and "result" in it
               and SHELL_WRITES.search(QUIET.sub(" ", str((it.get("input") or {}).get("command") or "")))]
     base = meta.get("cwd") or root or ""
+    wts = _worktrees_of(root)
     files, order = {}, []
     with open(path, "rb") as fh:
         for raw in fh:
@@ -977,13 +1311,20 @@ def changes(rid, root, sid):
             if not any(i in kept for i in ids):
                 continue
             fp = r["filePath"]
-            rel = os.path.relpath(fp, base) if base and fp.startswith(base.rstrip("/") + "/") else fp
+            wt = _worktree_for(wts, fp)
+            if wt:  # one of this repo's worktrees: part of the project, shown under that worktree
+                rel = "%s/%s" % (wt["name"], os.path.relpath(os.path.realpath(fp), wt["path"]))
+            else:
+                rel = os.path.relpath(fp, base) if base and fp.startswith(base.rstrip("/") + "/") else fp
             f = files.get(rel)
             if f is None:
                 f = files[rel] = {"path": rel, "old_path": "", "status": "added" if r.get("type") == "create" else
                                   "modified", "additions": 0, "deletions": 0, "binary": False, "too_big": False,
                                   "hunks": [], "edits": 0, "first": ev.get("timestamp"), "last": None,
-                                  "outside": rel == fp}  # a scratch file or another repo, not this project
+                                  "outside": rel == fp,  # a scratch file or another repo, not this project
+                                  "worktree": wt["name"] if wt else None}
+                if wt:
+                    f["full"] = fp
                 order.append(rel)
             f["edits"] += 1
             f["last"] = ev.get("timestamp")
@@ -1011,13 +1352,45 @@ def changes(rid, root, sid):
     for f in out:
         if sum(len(h["lines"]) for h in f["hunks"]) > 6000:
             f["too_big"], f["hunks"] = True, []
+    used = {f["worktree"] for f in out if f["worktree"]}
     return {"available": True, "id": sid, "files": out, "shell": shells[-30:],
-            "additions": sum(f["additions"] for f in out), "deletions": sum(f["deletions"] for f in out)}
+            "additions": sum(f["additions"] for f in out), "deletions": sum(f["deletions"] for f in out),
+            "worktrees": [_merge_state(root, w, into) for w in wts if w["name"] in used]}
+
+
+def _worktrees_of(root):
+    """This repo's worktrees other than the main checkout: [{name, path, branch}], deepest path first."""
+    from . import worktree as W
+    if not root or not os.path.isdir(root):
+        return []
+    main = os.path.realpath(C.main_root(root))
+    out = [{"name": os.path.basename(w["path"].rstrip("/")), "path": os.path.realpath(w["path"]),
+            "branch": w.get("branch") or ""} for w in W.listing(root)]
+    return sorted((w for w in out if w["path"] != main), key=lambda w: -len(w["path"]))
+
+
+def _worktree_for(wts, fp):
+    real = os.path.realpath(fp)
+    return next((w for w in wts if real.startswith(w["path"] + "/")), None)
+
+
+def _merge_state(root, w, into):
+    """Where a worktree's branch stands against the branch you'd merge it into: commits not in it yet, and
+    uncommitted changes (which a merge never takes)."""
+    into = into or C.git_branch(root)
+    out = dict(w, into=into, ahead=0, dirty=0)
+    if os.path.isdir(w["path"]):
+        st = C.run(["git", "status", "--porcelain"], cwd=w["path"], timeout=20).stdout
+        out["dirty"] = len([x for x in st.splitlines() if x.strip()])
+    if w["branch"] and into and w["branch"] != into:
+        cp = C.run(["git", "rev-list", "--count", "%s..%s" % (into, w["branch"])], cwd=root, timeout=20)
+        out["ahead"] = int(cp.stdout.strip() or 0) if cp.returncode == 0 else 0
+    return out
 
 
 QUIET = re.compile(r"\d?>>?\s*/dev/null|\d?>&\d")  # output thrown away, not a file written
-SHELL_WRITES = re.compile(r"(\bsed\s+-i|>\s*[^&|\s]|\btee\b|\bmv\b|\bcp\b|\brm\b|\bpatch\b|\bgit\s+(apply|checkout|restore|"
-                          r"stash|reset|mv|rm)\b|python3?\s+-\s*<<|\bprettier\b.*--write|\bruff\b.*(format|--fix)|"
+SHELL_WRITES = re.compile(r"(\bsed\s+-i|>\s*[^&|\s]|\btee\b|\bmv\b|\bcp\b|\brm\b|\bpatch\b|"
+                          r"\bgit\s+(apply|checkout|restore|stash|reset|mv|rm)\b|python3?\s+-\s*<<|\bprettier\b.*--write|\bruff\b.*(format|--fix)|"
                           r"\bblack\b|\bgofmt\b.*-w|\bnpm\s+(install|i)\b|\bpip\s+install\b)")
 
 
@@ -1027,10 +1400,22 @@ def _clock(ts):
     return time.strftime("%b %d, %H:%M", time.localtime(e)) if e else ""
 
 
-def stop_all():
-    for l_ in list(_LIVE.values()):
-        if l_.state != "ended":
-            l_.stop()
+def stop_all(wait=5, now=False):
+    """End every live session together: their input closes, they get `wait` seconds between them to finish, and
+    whatever is still running then (or at once, with `now`) is terminated."""
+    live = [l_ for l_ in list(_LIVE.values()) if l_.state != "ended"]
+    for l_ in live:
+        try:
+            l_.proc.stdin.close()
+        except OSError:
+            pass
+    end = time.time() + (0 if now else wait)
+    for l_ in live:
+        try:
+            l_.proc.wait(timeout=max(0.0, end - time.time()))
+        except subprocess.TimeoutExpired:
+            l_.proc.terminate()
+        l_.state = "ended"
 
 
 # ---------------------------------------------------------------- suggestions and @files for the composer

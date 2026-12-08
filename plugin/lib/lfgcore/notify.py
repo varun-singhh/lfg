@@ -24,17 +24,23 @@ def _path():
     return C.lfg_path("notifications.jsonl")
 
 
-def add(kind, title, body="", href="", repo="", ok=True):
-    """Record one finished job. `href` is a dashboard hash (#review/34), `repo` the project it belongs to."""
+def add(kind, title, body="", href="", repo="", ok=True, needs=False):
+    """Record one finished job. `href` is a dashboard hash (#review/34), `repo` the project it belongs to.
+
+    `needs` marks an item that is genuinely waiting on the user (a Claude question, plan or permission). Those are
+    the only notifications the desktop app posts outside itself; everything else stays in the app's bell."""
     ev = {"id": "%d" % time.time_ns(), "ts": C.now_iso(), "kind": kind, "title": str(title)[:200],
-          "body": str(body or "")[:400], "href": str(href or "")[:300], "repo": str(repo or "")[:120], "ok": bool(ok)}
+          "body": str(body or "")[:400], "href": str(href or "")[:300], "repo": str(repo or "")[:120],
+          "ok": bool(ok), "needs": bool(needs)}
     with _LOCK:
         C.ensure_dir(C.LFG_HOME)
         fd = os.open(_path(), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a") as f:
             f.write(json.dumps(ev) + "\n")
         _trim()
-    if DESK["port"] and not watched():
+    # In the browser dashboard, finished-job notices still go to the OS when no tab is in front.
+    # The Tauri shell uses its own needs-only path, so don't double-post there.
+    if DESK["port"] and not watched() and not os.environ.get("LFG_DESKTOP"):
         desktop(ev)
     return ev
 
@@ -85,25 +91,44 @@ def desktop(ev):
     return argv
 
 
-def _trim():
+MAX_AGE = 24 * 3600  # in-app notifications are kept for a day: news, not a history
+
+
+def _trim(now=None):
+    """Drop notifications older than a day (and keep at most KEEP). Run on every add and every read."""
     try:
         lines = C.read_text(_path()).splitlines()
     except OSError:
         return
-    if len(lines) > KEEP * 2:
-        C.write_text(_path(), "\n".join(lines[-KEEP:]) + "\n")
+    cut = "%d" % (((now or time.time()) - MAX_AGE) * 1e9)
+    kept = []
+    for line in lines:
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and str(ev.get("id", "")).zfill(len(cut)) >= cut:
+            kept.append(line)
+    kept = kept[-KEEP:]
+    if len(kept) != len(lines):
+        C.write_text(_path(), "\n".join(kept) + ("\n" if kept else ""))
 
 
-def recent(since="", limit=50):
-    """The newest notifications, newest first; with `since` (an id), only the ones after it."""
+def recent(since="", limit=50, needs_only=False):
+    """The newest notifications from the last day, newest first; with `since` (an id), only the ones after it."""
+    with _LOCK:
+        _trim()
     out = []
     for line in C.read_text(_path()).splitlines():
         try:
             ev = json.loads(line)
         except ValueError:
             continue
-        if isinstance(ev, dict) and (not since or str(ev.get("id", "")) > str(since)):
-            out.append(ev)
+        if not isinstance(ev, dict) or (since and str(ev.get("id", "")) <= str(since)):
+            continue
+        if needs_only and not (ev.get("needs") or ev.get("kind") == "session"):
+            continue
+        out.append(ev)
     out = out[-limit:][::-1]
     return {"events": out, "latest": out[0]["id"] if out else since or "",
             "desktop": notifier() if DESK["port"] else ""}

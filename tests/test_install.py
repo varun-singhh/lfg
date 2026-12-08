@@ -70,7 +70,8 @@ class Sandbox(unittest.TestCase):
         os.makedirs(os.path.join(self.home, ".claude"))
         os.makedirs(self.bin)
         for name, body in [("claude", FAKE_CLAUDE)] + [(t, "#!/bin/sh\nexit 0\n") for t in
-                                                       ("uv", "gh", "code-review-graph", "graphify", "git-lfs-x")]:
+                                                       ("uv", "gh", "terminal-notifier", "code-review-graph",
+                                                        "graphify", "git-lfs-x")]:
             p = os.path.join(self.bin, name)
             with open(p, "w") as f:
                 f.write(body)

@@ -45,7 +45,8 @@ def hardened_rules():
 # Optional packs. Core is what every LFG repo needs; the rest are only installed when you ask for them.
 PACKS = {
     "core": {"title": "Core", "about": "Plugin, guard, code graphs, runs and the dashboard.",
-             "brew": ["uv", "gh"], "uv": ["code-review-graph", "graphifyy"]},
+             # terminal-notifier: macOS notifications from the browser dashboard that open the page when clicked
+             "brew": ["uv", "gh", "terminal-notifier"], "uv": ["code-review-graph", "graphifyy"]},
     "security": {"title": "Security", "about": "Scanners for /lfg:secure and the green gate.",
                  "brew": ["gitleaks", "semgrep", "osv-scanner", "trivy", "hadolint", "actionlint", "zizmor"],
                  "uv": ["picklescan"]},
@@ -536,6 +537,11 @@ def _repos_with_graphs():
 # ---------------------------------------------------------------- what's new (printed once after an update)
 
 WHATS_NEW = {
+    "0.4.0": ["Resolve conflicts: check two branches, see each conflicting part side by side with a plain summary, "
+              "and merge in one click; update your PR stacks bottom first. Open `lfg ui` → Conflicts.",
+              "Needs you: one page for everything waiting on you across your projects.",
+              "A terminal in the dashboard (Ctrl+`), a redesigned Todos page with Linear tickets, and export to "
+              "Markdown or PDF."],
     "0.3.0": ["LFG Dictate: hold Option+Space anywhere on your Mac to dictate, on-device. Off until you turn it on: "
               "`lfg add dictate`. Open `lfg ui` for a 1-minute tour.",
               "Commit approval: Claude can commit when you ask, after you approve each commit (Settings → Safety).",

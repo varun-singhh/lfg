@@ -1,0 +1,15 @@
+{
+  "name": "lfg-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LFG for macOS: a local-first engineering cockpit.",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "icons": "tauri icon ../plugin/lib/lfgcore/ui_assets/logo.svg"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0"
+  }
+}
