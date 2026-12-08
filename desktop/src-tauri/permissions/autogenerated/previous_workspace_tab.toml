@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-previous-workspace-tab"
+description = "Enables the previous_workspace_tab command without any pre-configured scope."
+commands.allow = ["previous_workspace_tab"]
+
+[[permission]]
+identifier = "deny-previous-workspace-tab"
+description = "Denies the previous_workspace_tab command without any pre-configured scope."
+commands.deny = ["previous_workspace_tab"]

@@ -2,12 +2,63 @@
 
 All notable changes to LFG. The version lives in `plugin/.claude-plugin/plugin.json`.
 
-## Unreleased
+## 0.4.0 (2026-12-08)
+
+### Added
+- **LFG Desktop (Tauri, macOS)** — a local-first desktop shell around the existing dashboard and Python engine. It reuses `~/.lfg` in place, starts a private loopback engine with a per-launch token, and adds a native window, menu-bar tray, global Quick Ask (`⌘⇧Space`), notifications, and a Desktop panel with Keep Awake, memory pressure, VS Code/Cursor, iTerm2 and Finder actions. No account, telemetry, server, or brain sync. See [docs/desktop.md](docs/desktop.md).
+- **Overview** — one page across every repo LFG knows: what needs you first, then each branch's worktrees, PRs, Claude sessions, runs and checks.
+- **A simpler sidebar** — a short list by default; drag pages to reorder, right-click to hide (they move under More) or show. ⌘1–⌘9 follow your order.
+- **Repo tabs (desktop)** — ⌘T opens another repo in its own native tab, with its own branch and terminal.
+- **Usage** — a clean interactive chart (hover for the day, click for its models) and four headline numbers.
+- **Keyboard shortcuts** — ⌘K command palette, ⌘/ for the full list, and native menus in the desktop app.
+- **Sky themes** — Settings → Appearance: a faint Constellations, Solar system or Galaxy backdrop. New defaults: Graphite, orange, Constellations.
+- **One-click LFG Desktop install** — the browser dashboard offers the macOS app first, once per release; one click downloads it from GitHub, installs it in Applications and opens it (or run `lfg desktop install`). If macOS blocks it the first time, System Settings → Privacy & Security → *Open Anyway*.
+- **The browser dashboard stays fully supported** — everything it did keeps working; the new native features (repo tabs, menu bar, Keep Awake, native notifications) are in LFG Desktop.
+- **Memory & Power** — an interactive pressure history chart, rising-pressure alerts, and confirmed stop controls for user-selected processes. LFG never auto-kills.
+- **Needs-only desktop notifications** — macOS notifications are reserved for Claude questions, plan approvals, permissions and memory alerts. Finished jobs stay in the app's bell.
+- **Keep LFG awake (optional)** — off by default; choose *while LFG work is active* or *only while on power*, or *keep awake for 1 hour*. It prevents idle system sleep only: the display can turn off and the Mac can lock. The tray's *Allow sleep now* releases it immediately.
+- **Memory Pressure** — normal/warning/critical pressure, available/compressed/swap memory, process groups and top processes in the desktop panel. Read-only: no automatic killing of apps or Claude sessions.
+
+### Changed
+- In-app notifications are kept for a day; terminal-notifier is installed with Core so macOS notifications open the right page; each repo gets its own terminals.
+- Tools & connections moved into Integrations, laid out like Feature packs.
+- `lfg ui` can be launched by the desktop shell with `--desktop`, a dynamic loopback port and an `LFG_DESKTOP_TOKEN` environment variable. Browser mode keeps its existing Host/Origin/`X-LFG` checks; the token is never in URLs or logs.
 
 ### Fixed
+- Studio's sidebar shows its sessions as soon as the dashboard opens (it waited for a slow Linear call, or up to 30 seconds), and the session list no longer comes up empty when sessions are deleted while it loads.
+- Switching repos in the sidebar now leaves the page you were on for the old repo (a review, a chat, a run, a doc, a todo, a conflict) and opens that page's start for the new one; Studio opens a new chat. Settings, Integrations, Usage, Skills and Help stay as they are.
+- `lfg ui` no longer floods the terminal with `Python(1234) MallocStackLogging: …` lines when the environment sets `MallocStackLogging`: the variable is dropped for what the dashboard starts and those lines are filtered from its output (real errors still show).
+- Ctrl-C: live Studio sessions stop together with one 5-second deadline, and a second Ctrl-C ends them at once instead of printing a traceback.
+- No more `AppleEvent timed out (-1712)` when the browser is slow to open the dashboard (the URL goes to `osascript` on stdin, so the edit key never shows in `ps`), and no `BrokenPipeError` tracebacks when a page hangs up early.
+- After an update, a page from the new version talking to an `lfg ui` that's still running the old one says to restart `lfg ui`, instead of "unknown view".
+- Background Claude Code runs no longer show up as desktop sessions in Studio when `lfg ui` was started from inside Claude Code.
+- Fixed the 22 lint errors failing CI on `main`.
 - Clicking an option in Claude's questions could scroll the page into empty space (a black screen) and miss the click: each option's hidden checkbox was placed against the page instead of its own row, which also made the Studio page taller than the window.
 
 ### Added
+- **One model picker everywhere, with the models your Claude Code can run**: Reviews, Studio (a new session's model, new) and Settings → Agent models now share the same picker, listing every model by family and version. *Check which models work* (after you confirm) sends one tiny request per model from an empty folder with no tools, and the pickers then leave out what your Claude Code can't run; ✓ marks models known to work on your account. Agent model settings accept any model, not just Opus, Sonnet and Haiku.
+- **Attach files to a review**: before starting, re-running or trying a review again, or reading your PR's comments, add designs, specs, screenshots or documents (the paperclip, drop them on the instructions, or paste a screenshot). The AI reads each one first as context; the chat on that review can still read them, and the chat shows what was attached.
+- **Pick the model for a review**: starting a review, re-running it, trying again and reading your PR's comments each have a model picker listing every Claude model by family and version (Fable 5.2/5.1/5, Mythos 5.2/5.1, Opus 5.5 to 4.6, Sonnet 5.5/5/4.6, Haiku 5.5/4.5), your account's extras from Claude Code (such as Fable 5.1 with 1M context), the always-latest aliases, or LFG's setting; ★ marks what your account offers and ✓ what you've run before. The review's chat keeps the same model, the header shows which one, and your last pick is remembered.
+- **Open a background run's session**: the review page has *AI session* (what the review's AI read and did), each fix run has *Open session* (also on its Runs page and in the chat's fix messages). Fix runs now keep their session id; older ones are found by their run folder.
+- **Stale sessions and deleting**: in every All sessions tab, sessions untouched for more than a week get a checkbox and a bar to select them all (or the ones a search finds) and *Delete selected*; a *Stale* tab lists only those; any session can also be deleted from its row or its ⋯ menu. Deleted transcripts are moved to `~/.lfg/trash/sessions/`, so they can be put back by hand; a session running here is never deleted.
+- **Sessions show their worktree**: in the sidebar and in All sessions each session shows the worktree it works in or made (from `git worktree add`, `lfg worktree new` or EnterWorktree); a worktree since removed is struck through.
+- **Start fresh** on a review: clears everything LFG has for that PR (the AI's analysis, decisions and notes, the chat, the review worktree) and starts it like the first time. The fix runs' changes are kept or put aside in a git stash, your pick; the old review is archived, not deleted, and nothing on GitHub changes.
+- **Fix it from the review chat**: say what to change beside the review analysis and a fix run does it on the PR's branch, with the AI's last answer as context; changes stay uncommitted and the result comes back into the chat.
+- **Worktrees show their PR**: in Studio each worktree is tagged *Review of #N* or *Fixes for #N* (links to that review), review worktrees are listed too, and the session location picker says the same.
+- **A session's changes, by worktree**: files a session edited in one of the repo's worktrees are listed under that worktree (not "Outside this project"), with where its branch stands and *Merge into <branch>* for the branch picked in the sidebar.
+- **Resolve conflicts** (new Conflicts page): check two branches for conflicts before merging (git works it out alone, nothing changes), or resolve a merge, rebase or cherry-pick that stopped. Only the conflicting parts, both sides side by side, each with a plain AI summary and what keeping one side, the other or both would do. Save files as picked, or **Merge into main** in one click (its own worktree, one merge commit, the base branch moved only if it's safe; never pushed).
+- **Update your PR stacks**: your open PRs and stacks against the branch each sits on (up to date, behind, conflicts). *Update the stack* merges bottom first, clean steps for you, stops on conflicts, then carries on; ends with one `git push` command.
+- **Needs you**: one page (with a sidebar count) for everything waiting on you across every project: Claude's questions, review requests, your PRs that need a hand, runs to look at, conflicts, todos and failed jobs. Each row opens the exact page.
+- **Todos, redesigned**: a Linear-style list; click a todo for its sheet with the whole Linear ticket (status, priority, assignee, estimate, labels, branch, comments) changed in place from searchable pickers.
+- **A terminal in the dashboard**: Ctrl+` (or the top-bar button) opens your login shell in the project folder, with tabs; shells survive a reload.
+- **Rename sessions** in place: click a session's title, or the ✎ on any session in the sidebar or All sessions (Enter saves, Escape cancels). Saved the way Claude Code's `/rename` is, so `claude --resume` and the desktop app show the new name too, and the latest rename wins wherever it was made.
+- **Studio → Resume a session**: on a new session, paste a session ID (or `claude --resume <id>`, or its transcript's path) to continue that session instead. It opens in its own project (or offers to switch to the project it belongs to) and says plainly when there's no such session.
+- **Reviews: a backlog, people tags, and asking for reviews**: tick PRs on *Waiting on me* and *Add to backlog*; the new *Backlog* tab keeps them in your order (move up or down, take off, *Review next*), and a PR in your backlog shows only there, not on *Waiting on me*. Authors show as @login tags (yours as You); on *My PRs* each reviewer shows where they stand (approved, changes requested, commented, asked). *Request review* asks everyone on your PR again in one go (bots left out; you untick anyone), after you confirm.
+- **Comments on your PR**: see the lines each comment is on (GitHub's diff hunk, or the lines at the PR's head), and add a private *Note for the AI* per comment that the fix run follows.
+- **Reviews**: comment from the Diff tab (Comment or Request changes, inline on the lines), and *Questions to settle* as an accordion, each with its own discussion; settling one updates the comments it decides.
+- **Todos linked to Linear** (through Claude Code's Linear sign-in): ticket details, status both ways, comments and replies, labels, estimates.
+- **Export** any run, review, check, doc or knowledge entry to Markdown or PDF.
+- **Mermaid diagrams** in docs and Markdown are drawn (vendored mermaid, served locally).
 - Studio's background-work panel is an accordion: the panel folds to its header (remembered in this browser), and each subagent or command is one line that opens to its details; what's open survives the page's refreshes.
 - **Claude's questions and plans in Studio**: when Claude asks (AskUserQuestion), the session shows each question with its options to pick (several for multi-select, 1-9 keys, or your own answer) and Send or Skip, instead of an Allow/Deny prompt with the raw JSON. Answers go back the way Claude Code's own picker sends them. A plan (ExitPlanMode) shows as a document with Approve plan or Keep planning (with what to change). Neither is ever auto-allowed by "Allow for this session", which used to let later questions through unanswered. Several questions in one ask show as tabs in one card (Next, Back, a tick on each answered tab), so the card stays one question tall. Answered questions show what you picked.
 - Toasts are one short line with a dot in your accent colour (red when something failed), gone after 6 seconds; the details stay in the bell. Bell icons use the accent colour too.

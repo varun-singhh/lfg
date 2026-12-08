@@ -1,0 +1,11 @@
+{
+  "identifier": "default",
+  "description": "The bundled recovery window: retry the engine, show its log, quit. No shell, filesystem, or network access.",
+  "windows": ["recovery"],
+  "permissions": [
+    "core:default",
+    "allow-retry-engine",
+    "allow-reveal-engine-log",
+    "allow-quit-app"
+  ]
+}

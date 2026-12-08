@@ -3,8 +3,10 @@
 A todo is a line of text, optional notes, the project it was written in, and a status: todo, in progress, cancelled
 or done. A todo becomes a Linear issue only when the user presses "Create Linear ticket" and confirms the exact
 title and description: a small background Claude Code run files that one issue through the Linear MCP (the same
-sign-in as /mcp; through Headroom when Claude Code is routed there), and the todo is then tagged with the issue's
-id and link. Nothing else ever writes to Linear from here. Author: Varun Singh."""
+sign-in as /mcp; through Headroom when Claude Code is routed there), in the state that matches the todo's status,
+and the todo is then tagged with the issue's id and link. From then on the ticket is shown and kept in step from
+lintick.py (status both ways, labels, estimate, comments); it writes to Linear only from the user's own clicks.
+Author: Varun Singh."""
 import json
 import os
 import re
@@ -85,16 +87,19 @@ def _text(v):
 
 def listing():
     """Every todo, newest first, with the status of any Linear ticket being created (finished runs read in)."""
+    from . import lintick as LT
     with N.SETTLE:
         d = _load()
-        if any(_settle(t) for t in d["todos"] if t.get("linear_job")):
-            _store(d)
+        changed = any([_settle(t) for t in d["todos"] if t.get("linear_job")])
+        meta, moved = LT.attach(d["todos"])  # each ticket's issue and comments; states changed in Linear
+        if changed or moved:
+            _store({"todos": [{k: v for k, v in t.items() if k != "ticket"} for t in d["todos"]]})
     order = {id(t): i for i, t in enumerate(d["todos"])}  # added later = further down the file: a same-second tie
     todos = sorted(d["todos"], key=lambda t: (t.get("created") or "", order[id(t)]), reverse=True)
     lin = C.config().get("linear") or {}
     return {"available": True, "todos": todos, "statuses": list(STATUSES),
             "counts": {s: sum(1 for t in todos if t["status"] == s) for s in STATUSES},
-            "linear": {"workspace": lin.get("workspace") or "", "team": lin.get("team") or ""}}
+            "linear": dict(meta, workspace=lin.get("workspace") or "", team=lin.get("team") or "")}
 
 
 def add(text, repo=None, notes=""):
@@ -106,7 +111,7 @@ def add(text, repo=None, notes=""):
     return {"saved": True, "id": t["id"]}
 
 
-def update(tid, text=None, notes=None, status=None):
+def update(tid, text=None, notes=None, status=None, push=True):
     d = _load()
     t = _find(d, tid)
     if text is not None:
@@ -118,7 +123,16 @@ def update(tid, text=None, notes=None, status=None):
             raise Invalid("a todo is todo, in progress, cancelled or done")
         if status != t["status"]:
             t["status"], t["status_at"] = status, C.now_iso()
+            t.pop("status_from", None)
     _store(d)
+    key = (t.get("linear") or {}).get("key")
+    if status is not None and key and push:  # the ticket follows: Todo, In Progress, Done or Canceled in Linear
+        from . import lintick as LT
+        try:
+            r = LT.push_status(key, t["status"])
+        except LT.Invalid as e:
+            return {"saved": True, "linear": str(e)}
+        return {"saved": True, "linear": r and r.get("label")}
     return {"saved": True}
 
 
@@ -143,18 +157,18 @@ def _env():
     return env
 
 
-def _prompt(title, description, team, project="", assignee=""):
+def _prompt(title, description, team, project="", assignee="", state=""):
     return (
         "Create exactly one new Linear issue with save_issue (no id: a new issue, never an existing one), and nothing "
         "else: no other issue, no update, no comment. The user wrote and approved this text and picked these fields; "
         "use them exactly as given.\n\n"
-        "Team: %s\nProject: %s\nAssignee: %s\nTitle: %s\nDescription (markdown):\n%s\n\n"
+        "Team: %s\nProject: %s\nAssignee: %s\nState: %s\nTitle: %s\nDescription (markdown):\n%s\n\n"
         "Set only the fields above. Where a field says (none), leave it unset: never pick a project, assignee, label "
         "or status from the description or on your own. If Linear isn't available or signed in, or it refuses a "
         "field, create nothing and say why. Don't retry a failed create.\n\n"
         "End your reply with exactly one fenced json block: {\"identifier\": \"ABC-123\", \"url\": "
         "\"https://linear.app/...\"} when the issue was created, else {\"error\": \"one sentence\"}."
-        % (team, project or "(none)", assignee or "(none)", title, description or "(none)"))
+        % (team, project or "(none)", assignee or "(none)", state or "(none)", title, description or "(none)"))
 
 
 OPTIONS_TTL = 86400
@@ -303,7 +317,9 @@ def create_linear(tid, title, description="", team="", project="", assignee=""):
     with os.fdopen(fd, "wb") as fh:
         p = subprocess.Popen(argv, cwd=C.LFG_HOME, stdin=subprocess.PIPE, stdout=fh, stderr=subprocess.STDOUT,
                              env=_env(), start_new_session=True, close_fds=True)
-    p.stdin.write(_prompt(title, description, team, project, assignee).encode())
+    from . import lintick as LT
+    state = LT.state_for(team, t["status"])  # a todo still to do is Todo in Linear, not the team's Backlog
+    p.stdin.write(_prompt(title, description, team, project, assignee, state).encode())
     p.stdin.close()
     t["linear_job"] = {"pid": p.pid, "out": out, "started": C.now_iso(), "title": title, "team": team,
                        "project": project, "assignee": assignee}
@@ -340,6 +356,11 @@ def _settle(t):
                        "project": job.get("project") or None, "assignee": job.get("assignee") or None}
         t.pop("linear_error", None)
         N.add("linear", "%s created in Linear" % key, t.get("text", ""), "#todos", t.get("repo") or "")
+        from . import lintick as LT
+        try:
+            LT.refresh([key], job.get("team"))  # its branch, state, labels and the rest, for the Todos page
+        except LT.Invalid:
+            pass
     else:
         why = str(got.get("error") or "") or text.strip()[-300:] or raw.strip()[-300:] or "the run gave no answer"
         if re.search(r"auth|sign.?in|not connected|unavailable|no such tool|not available", why, re.I):

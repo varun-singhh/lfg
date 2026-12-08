@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-next-workspace-tab"
+description = "Enables the next_workspace_tab command without any pre-configured scope."
+commands.allow = ["next_workspace_tab"]
+
+[[permission]]
+identifier = "deny-next-workspace-tab"
+description = "Denies the next_workspace_tab command without any pre-configured scope."
+commands.deny = ["next_workspace_tab"]

@@ -1,0 +1,19 @@
+{
+  "identifier": "engine",
+  "description": "The main window and branch workspace tabs load LFG's private engine on a loopback port. They may open, switch and close workspace tabs, listen for notification clicks and show notifications. No shell, filesystem, or other remote access.",
+  "windows": ["main", "ws-*"],
+  "remote": { "urls": ["http://127.0.0.1:*"] },
+  "permissions": [
+    "core:default",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-set-focus",
+    "core:window:allow-unminimize",
+    "notification:default",
+    "allow-open-workspace",
+    "allow-close-workspace",
+    "allow-list-workspaces",
+    "allow-next-workspace-tab",
+    "allow-previous-workspace-tab"
+  ]
+}

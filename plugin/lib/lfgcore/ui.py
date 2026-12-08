@@ -9,11 +9,15 @@ page can send: Host and Origin must be this dashboard on 127.0.0.1/localhost, wi
 site can add without a CORS preflight this server never grants) and a JSON body. Author: Varun Singh.
 """
 import glob
+import gzip
 import html
+import hmac
 import http.server
 import json
 import os
 import re
+import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -88,6 +92,77 @@ def graph_view(rid, kind):
 
 
 def api(view, q):
+    if view.startswith("desktop_"):  # LFG Desktop: local discovery, power, memory and editor actions
+        from . import desktop as D
+        try:
+            if view == "desktop_health":
+                return D.health()
+            if view == "desktop_status":
+                return D.status()
+            if view == "desktop_setup":
+                return D.discovery()
+            if view == "desktop_preferences":
+                return D.preferences()
+            if view == "desktop_power":
+                return {"power": D.reconcile()}
+            if view == "desktop_memory":
+                return D.memory_snapshot(int(_arg(q, "limit") or 12))
+            if view == "desktop_offer":
+                from . import desktop_install as DI
+                return DI.offer(fresh=_arg(q, "fresh") == "1")
+            if view in ("desktop_overview", "overview"):
+                from . import overview as O
+                return O.overview()
+            if view in ("desktop_work", "work"):
+                from . import workgraph as WG
+                return WG.overview(_rid(q))
+            if view in ("desktop_work_item", "work_item"):
+                from . import workgraph as WG
+                return WG.item(_rid(q), _arg(q, "id"))
+            if view in ("desktop_work_summary", "work_summary"):
+                from . import workgraph as WG
+                return WG.status_summary(_rid(q))
+            if view in ("desktop_work_integrations", "work_integrations"):
+                from . import workgraph as WG
+                from .integrations import manager as IM
+                wid = _arg(q, "id")
+                it = WG.item(_rid(q), wid)
+                if it.get("available") is False:
+                    return it
+                root = it.get("root") or WG.build(_rid(q)).get("root") or dash.repo_root(_rid(q))
+                return IM.work_context(_rid(q), it, root)
+            if view == "desktop_brain":
+                from . import brain as B
+                return B.rebuild(_rid(q)) if _arg(q, "refresh") == "1" else {
+                    "items": B.items(_rid(q), scope=_arg(q, "scope") or None,
+                                     status=_arg(q, "status") or None, typ=_arg(q, "type") or None,
+                                     query=_arg(q, "q") or None),
+                    "stats": B.stats(_rid(q))}
+            if view == "desktop_brain_item":
+                from . import brain as B
+                item = B.get(_arg(q, "id"))
+                return item or {"available": False, "why": "knowledge item not found"}
+            if view == "desktop_integrations":
+                from .integrations import manager as IM
+                return IM.status()
+            if view == "desktop_brain_for_work":
+                from . import brain as B
+                from . import workgraph as WG
+                wid = _arg(q, "id")
+                it = WG.item(_rid(q), wid)
+                if it.get("available") is False:
+                    return []
+                return B.for_work(_rid(q), it)
+            return {"available": False, "why": "unknown desktop view"}
+        except (D.Invalid, ValueError) as e:
+            return {"available": False, "why": str(e)}
+    if view in ("term_poll", "terms"):  # the terminal panel: new output (waits for some), the open terminals
+        from . import term as TM
+        try:
+            return TM.poll(_arg(q, "id"), _arg(q, "since"), _arg(q, "wait") or TM.POLL_WAIT) if view == "term_poll" \
+                else TM.listing(_rid(q) if _arg(q, "scope") == "repo" else None)
+        except (TM.Invalid, ValueError) as e:
+            return {"available": False, "why": str(e)}
     if view == "repos":
         return dash.repos()
     if view == "tools":
@@ -128,13 +203,17 @@ def api(view, q):
     if view == "todos":
         from . import todos as T
         return T.listing()
+    if view == "inbox":  # Needs you: everything waiting on you, across every project
+        from . import inbox as I
+        return I.listing(fresh=_arg(q, "fresh") == "1", count_only=_arg(q, "count") == "1")
     if view == "notifications":
         from . import notify as N
         N.page_seen(_arg(q, "visible") == "1")
         from . import claudesess as CS
         live = [x for x in CS._LIVE.values() if x.state != "ended"]
-        return dict(N.recent(_arg(q, "since")), sessions={"live": len(live),
-                                                          "needs_you": sum(x.state == "needs-you" for x in live)})
+        data = N.recent(_arg(q, "since"), needs_only=_arg(q, "needs") == "1")
+        data["sessions"] = {"live": len(live), "needs_you": sum(x.state == "needs-you" for x in live)}
+        return data
     if view == "linear_options":  # Linear's teams, projects and people for the Create Linear ticket sheet
         from . import todos as T
         try:
@@ -163,13 +242,23 @@ def api(view, q):
     if not rid:
         return {"available": False, "why": "No repo yet. Open Claude Code in a git repo; LFG builds its graphs "
                                            "on the first session."}
+    if view in ("conflicts", "conflict", "conflict_prs"):  # Resolve conflicts: what's stopped, one of them, PRs
+        from . import conflicts as CF
+        try:
+            if view == "conflict":
+                return CF.detail(rid, _arg(q, "id"))
+            if view == "conflict_prs":  # your PRs and their stacks, each against the branch it sits on
+                return CF.pr_stacks(rid, fetch=_arg(q, "fresh") == "1")
+            return dict(CF.branches(rid), checkouts=CF.checkouts(rid))
+        except CF.Invalid as e:
+            return {"available": False, "why": str(e)}
     if view == "issues":
         return dash.issues(rid, _arg(q, "branch"))
     if view == "sonar_cloud":
         from . import sonar as SQ
         root = dash.repo_root(rid)
         return (SQ.cloud(root) or {"found": False}) if root and os.path.isdir(root) else {"found": False}
-    if view in ("prs", "pr", "pr_outgoing", "mine", "triage", "triage_out", "pr_diff"):
+    if view in ("prs", "pr", "pr_outgoing", "mine", "triage", "triage_out", "pr_diff", "pr_fresh"):
         from . import prreview as PR
         root = dash.repo_root(rid)
         if not root or not os.path.isdir(root):
@@ -185,6 +274,8 @@ def api(view, q):
                 return PR.triage_detail(rid, root, _arg(q, "n"))
             if view == "triage_out":
                 return PR.replies_out(rid, _arg(q, "n"))
+            if view == "pr_fresh":  # what Start fresh would clear, and the fixes still uncommitted
+                return PR.fresh_info(rid, root, _arg(q, "n"))
             if view == "pr_diff":
                 from . import prdiff as PD
                 try:
@@ -198,9 +289,16 @@ def api(view, q):
         from . import claudesess as CS
         root = dash.repo_root(rid)
         return CS.listing(rid, root) if view == "sessions" else CS.detail(rid, root, _arg(q, "id"))
+    if view == "session_find":  # a pasted session id (or `claude --resume <id>`, or a transcript path) to resume
+        from . import claudesess as CS
+        return CS.find(_arg(q, "q"), rid, dash.repo_root(rid))
     if view == "session_changes":  # every file a session changed, as diffs, from its transcript
         from . import claudesess as CS
-        return CS.changes(rid, dash.repo_root(rid), _arg(q, "id"))
+        return CS.changes(rid, dash.repo_root(rid), _arg(q, "id"), _arg(q, "into") or "")
+    if view == "models":  # the models your Claude Code offers, and the one LFG uses for reviews by default
+        from . import claudesess as CS
+        from . import prreview as PR
+        return {"models": CS.models(), "review_default": PR.review_model(), "check": CS.model_check_state()}
     if view == "session_where":
         from . import claudesess as CS
         return CS.where(rid, dash.repo_root(rid))
@@ -258,6 +356,106 @@ MAX_UPLOAD = 28_000_000  # a file dropped on a session's composer, base64 in JSO
 
 
 def save(what, body):
+    if what.startswith("desktop_"):  # local desktop actions; external writes still belong to their own confirmations
+        from . import desktop as D
+        try:
+            if what == "desktop_preferences":
+                return D.save_preferences(body.get("values"))
+            if what == "desktop_keep_awake":
+                return D.set_keep_awake(str(body.get("mode") or "off"))
+            if what == "desktop_keep_awake_for":
+                return D.keep_awake_for(body.get("minutes"))
+            if what == "desktop_allow_sleep":
+                return D.allow_sleep_now()
+            if what == "desktop_active_work":
+                return D.set_active_work(bool(body.get("active")))
+            if what == "desktop_work_correct":
+                from . import workgraph as WG
+                return WG.save_correction(str(body.get("repo") or ""), str(body.get("action") or ""),
+                                          body.get("payload") or {})
+            if what == "desktop_brain_propose":
+                from . import brain as B
+                return B.propose(body.get("item") or body)
+            if what == "desktop_brain_accept":
+                from . import brain as B
+                return B.accept(str(body.get("id") or ""), body.get("scope"))
+            if what == "desktop_brain_status":
+                from . import brain as B
+                return B.set_status(str(body.get("id") or ""), str(body.get("status") or ""),
+                                    str(body.get("superseded_by") or ""))
+            if what == "desktop_brain_verify":
+                from . import brain as B
+                return B.verify(str(body.get("id") or ""), body.get("root"))
+            if what == "desktop_brain_export":
+                from . import share as SH
+                return SH.export_bundle(body.get("dest"), body.get("repo"), body.get("ids"),
+                                        bool(body.get("include_personal")), bool(body.get("zip")),
+                                        body.get("author") or "")
+            if what == "desktop_brain_import_preview":
+                from . import share as SH
+                return SH.preview_import(body.get("path"))
+            if what == "desktop_brain_import":
+                from . import share as SH
+                return SH.apply_import(body.get("path"), body.get("choices") or {})
+            if what == "desktop_jira_config":
+                from .integrations import issues as I
+                return I.save_jira_config(body.get("base_url"), body.get("email"), body.get("token") or "")
+            if what == "desktop_jira_issue":
+                from .integrations import issues as I
+                return I.jira_issue(body.get("key"))
+            if what == "desktop_jira_comment":
+                from .integrations import issues as I
+                return I.jira_comment(body.get("key"), body.get("text"), bool(body.get("confirmed")))
+            if what == "desktop_vercel_token":
+                from .integrations import vercel as V
+                return V.save_token(body.get("token"))
+            if what == "desktop_vercel_deployments":
+                from .integrations import vercel as V
+                return V.deployments(body.get("project") or "", body.get("sha") or "")
+            if what == "desktop_github_actions":
+                from .integrations import github as GH
+                return GH.actions(body.get("root") or "", body.get("branch") or "",
+                                  sha=body.get("sha") or "")
+            if what == "desktop_github_rerun":
+                from .integrations import github as GH
+                return GH.rerun_failed(body.get("root") or "", body.get("run_id"),
+                                       bool(body.get("confirmed")))
+            if what == "desktop_docker":
+                from .integrations import docker as DK
+                if body.get("action") == "containers":
+                    return DK.containers(all=True)
+                if body.get("action") == "stats":
+                    return DK.stats()
+                if body.get("action") == "logs":
+                    return DK.logs(body.get("name"), body.get("tail") or 100)
+                return DK.status()
+            if what == "desktop_docker_action":
+                from .integrations import docker as DK
+                return DK.action(body.get("name"), body.get("action"), bool(body.get("confirmed")))
+            if what == "desktop_share":
+                from .integrations import manager as IM
+                return IM.share_item(body.get("id"), body.get("channel") or "slack")
+            if what in ("desktop_install", "desktop_install_open"):
+                from . import desktop_install as DI
+                try:
+                    return DI.install(bool(body.get("confirmed"))) if what == "desktop_install" else DI.open_app()
+                except DI.Invalid as e:
+                    raise D.Invalid(str(e)) from None
+            if what == "desktop_open_workspace":
+                return D.open_workspace(body.get("repo"), body.get("branch") or "", body.get("path") or "")
+            if what == "desktop_open_editor":
+                return D.open_editor(body.get("root"), body.get("path") or "", body.get("line") or 1,
+                                     body.get("editor") or "auto")
+            if what == "desktop_reveal":
+                return D.reveal(body.get("path"))
+            if what == "desktop_open_iterm":
+                return D.open_iterm(body.get("root"), body.get("profile") or "")
+            if what == "desktop_memory_action":
+                return D.memory_action(str(body.get("action") or ""), body.get("pid"),
+                                       bool(body.get("confirmed")))
+            raise D.Invalid("unknown desktop action")
+        except (D.Invalid, ValueError) as e:
+            raise S.Invalid(str(e)) from None
     if what == "config":
         return S.save_config(body.get("values"))
     if what == "skill":
@@ -276,6 +474,10 @@ def save(what, body):
         return S.reset_rule(body.get("name"))
     if what.startswith("pr_"):
         return pr_action(what, body)
+    if what.startswith("term_"):
+        return term_action(what, body)
+    if what.startswith("conflict_"):
+        return conflict_action(what, body)
     if what.startswith("todo_"):
         return todo_action(what, body)
     if what.startswith("sess_"):
@@ -305,6 +507,12 @@ def save(what, body):
     if what == "github_star":  # the user clicked Star: the only way the dashboard writes to GitHub
         from . import ghstar
         return ghstar.star()
+    if what == "models_check":  # after you confirmed: one tiny request per model, to see which ones work
+        from . import claudesess as CS
+        try:
+            return CS.check_models()
+        except CS.Invalid as e:
+            raise S.Invalid(str(e)) from None
     if what == "updates_check":
         from . import updates as UP
         return UP.check()
@@ -386,21 +594,66 @@ def session_action(what, body):
                 if what == "wt_merge_all":
                     into = str(body.get("into") or "")
                     return {"done": W.merge_all(root, into, True, bool(body.get("merge_commit")))}
-                return W.merge(root, str(body.get("name") or ""), None, bool(body.get("remove")),
+                return W.merge(root, str(body.get("name") or ""), str(body.get("into_branch") or "") or None,
+                               bool(body.get("remove")),
                                bool(body.get("merge_commit")))
             except W.NeedsMergeCommit as e:
                 return {"needs_merge_commit": True, "why": str(e)}
             except (ValueError, RuntimeError) as e:
                 raise CS.Invalid(str(e)) from None
-        if what == "sess_rename":
-            title = CS._one_line(body.get("title"))[:90]
-            if not title:
-                raise CS.Invalid("give it a name")
-            CS._remember(sid, title=title)
-            if sid in CS._LIVE:
-                CS._LIVE[sid].title = title
-            return {"saved": True}
+        if what == "sess_delete":  # moved to ~/.lfg/trash/sessions, after you confirmed
+            return CS.delete(rid, root, body.get("ids"))
+        if what == "sess_rename":  # as Claude Code's /rename: the terminal and the desktop app see it too
+            return CS.rename(sid, root, body.get("title"))
     except CS.Invalid as e:
+        raise S.Invalid(str(e)) from None
+    raise S.Invalid("unknown action")
+
+
+def conflict_action(what, body):
+    """Resolve conflicts: save a file as picked, abort, explain again, check branches or a PR, merge a check."""
+    from . import conflicts as CF
+    rid = _rid({"repo": [str(body.get("repo") or "")]})
+    if not rid:
+        raise S.Invalid("pick a project first")
+    try:
+        if what == "conflict_save":
+            return CF.save(rid, str(body.get("id") or ""), str(body.get("file") or ""), str(body.get("digest") or ""),
+                           body.get("choices"))
+        if what == "conflict_abort":
+            return CF.abort(rid, str(body.get("id") or ""))
+        if what == "conflict_explain":
+            return CF.again(rid, str(body.get("id") or ""))
+        if what == "conflict_check":  # would these two branches conflict? (nothing checked out or changed)
+            return CF.check(rid, str(body.get("base") or ""), str(body.get("other") or ""))
+        if what == "conflict_merge":  # run a checked merge for real, to resolve it
+            return CF.start_check(rid, str(body.get("id") or ""))
+        if what == "conflict_pr_check":  # one PR's update: its base merged into its branch, checked first
+            return CF.pr_check(rid, int(body.get("n") or 0))
+        if what == "conflict_apply":  # merge a checked pair with the sides picked, commit it, move the base branch
+            return CF.apply_check(rid, str(body.get("id") or ""), body.get("picks"))
+    except (CF.Invalid, ValueError) as e:
+        raise S.Invalid(str(e)) from None
+    raise S.Invalid("unknown action")
+
+
+def term_action(what, body):
+    """The terminal panel: open a shell in the project's folder, type into it, resize it, close it."""
+    from . import term as TM
+    try:
+        if what == "term_open":
+            rid = _rid({"repo": [str(body.get("repo") or "")]})
+            t = TM.open_term(dash.repo_root(rid) if rid else None, body.get("cols"), body.get("rows"), rid or "")
+            C.audit("terminal-open", {"cwd": t["cwd"]})
+            return t
+        if what == "term_input":
+            return TM.send(body.get("id"), body.get("data"))
+        if what == "term_resize":
+            TM.get(body.get("id")).resize(body.get("cols"), body.get("rows"))
+            return {"saved": True}
+        if what == "term_close":
+            return TM.close(body.get("id"))
+    except TM.Invalid as e:
         raise S.Invalid(str(e)) from None
     raise S.Invalid("unknown action")
 
@@ -419,6 +672,24 @@ def todo_action(what, body):
         if what == "todo_linear":  # the Create Linear ticket button, after the user confirmed the exact text
             return T.create_linear(tid, body.get("title"), body.get("description") or "", body.get("team") or "",
                                    body.get("project") or "", body.get("assignee") or "")
+        if what in ("todo_linear_refresh", "todo_linear_set"):  # the todo's ticket: read it again, or one change
+            from . import lintick as LT
+            t = T._find(T._load(), tid)
+            key = (t.get("linear") or {}).get("key")
+            if not key:
+                raise T.Invalid("this todo has no Linear ticket")
+            try:
+                if what == "todo_linear_refresh":
+                    return {"reading": LT.refresh([key], fresh_team=bool(body.get("team")))}
+                r = LT.act(key, str(body.get("kind") or ""), body.get("value"), body.get("parent") or None)
+                if body.get("kind") == "state":  # the todo moves with it now, not at the next read
+                    kind = next((x.get("type") for x in LT.team_meta(key.split("-")[0]).get("statuses") or []
+                                 if x.get("name") == body.get("value")), None)
+                    if LT.FROM_LINEAR.get(kind):
+                        T.update(tid, status=LT.FROM_LINEAR[kind], push=False)
+                return r
+            except LT.Invalid as e:
+                raise T.Invalid(str(e)) from None
     except T.Invalid as e:
         raise S.Invalid(str(e)) from None
     raise S.Invalid("unknown action")
@@ -442,7 +713,7 @@ def build_graphs(rid, what):
 
 def pr_action(what, body):
     """The Reviews page's actions. They spend AI tokens (start, ask, update), change the reviewer's draft, remove a
-    worktree, or post to GitHub (only `pr_post`, sent by the Post button after the reviewer confirmed)."""
+    worktree, or write to GitHub (only `pr_post` and `pr_request_reviews`, each after the user confirmed)."""
     from . import prreview as PR
     rid = str(body.get("repo") or "")
     root = dash.repo_root(rid) if rid in dash.repo_ids() else None
@@ -451,9 +722,15 @@ def pr_action(what, body):
     n = body.get("n")
     try:
         if what == "pr_start":
-            return PR.start(rid, root, n, focus=body.get("focus") or "")
-        if what == "pr_ask":
-            return PR.ask(rid, root, n, body.get("text"))
+            return PR.start(rid, root, n, focus=body.get("focus") or "", model=body.get("model") or "",
+                            attachments=body.get("attachments"))
+        if what == "pr_ask":  # the review's chat, or one question's discussion
+            return PR.ask(rid, root, n, body.get("text"), q=body.get("q") or None)
+        if what == "pr_comment_add":  # your own comment on lines picked in the Diff tab, posted with the review
+            return PR.add_comment(rid, n, body.get("path"), body.get("start"), body.get("end"), body.get("body"),
+                                  body.get("severity") or "")
+        if what == "pr_comment_remove":
+            return PR.remove_comment(rid, n, str(body.get("id") or ""))
         if what == "pr_draft":
             return PR.save_draft(rid, n, body.get("draft"))
         if what == "pr_update":
@@ -462,8 +739,21 @@ def pr_action(what, body):
             return PR.post(rid, root, n)
         if what == "pr_close":
             return PR.close(rid, root, n)
+        if what == "pr_upload":  # a file attached for the review's AI, kept in ~/.lfg/uploads as Studio does
+            from . import claudesess as CS
+            try:
+                return CS.upload(body.get("name"), str(body.get("type") or ""), body.get("data"))
+            except CS.Invalid as e:
+                raise PR.Invalid(str(e)) from None
+        if what == "pr_start_fresh":  # clear this PR's review (archived) and keep or stash its fixes
+            return PR.start_fresh(rid, root, n, fixes=str(body.get("fixes") or "keep"))
+        if what == "pr_backlog":  # your review backlog: add, take off, reorder (kept on this computer)
+            return PR.backlog_set(rid, add=body.get("add"), remove=body.get("remove"), order=body.get("order"))
+        if what == "pr_request_reviews":  # ask the people on your PR for a review (again), after you confirmed
+            return PR.request_reviews(rid, root, n, body.get("people"))
         if what == "pr_triage":
-            return PR.triage(rid, root, n, focus=body.get("focus") or "")
+            return PR.triage(rid, root, n, focus=body.get("focus") or "", model=body.get("model") or "",
+                             attachments=body.get("attachments"))
         if what == "pr_decide":
             return PR.decide(rid, n, body.get("decisions"))
         if what == "pr_replies":
@@ -472,6 +762,8 @@ def pr_action(what, body):
             return PR.fixlist(rid, n, remove=body.get("remove"), add=body.get("add"))
         if what == "pr_fixall":
             return PR.fix_all(rid, root, n)
+        if what == "pr_chat_fix":  # the review's chat asks for a change: a fix run on the PR's branch does it
+            return PR.fix_from_chat(rid, root, n, body.get("text"))
         if what in ("pr_diff_ask", "pr_diff_thread"):  # the Diff tab: local AI threads, never sent to GitHub
             from . import prdiff as PD
             try:
@@ -533,9 +825,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "lfg-ui"
     sys_version = ""
     port = 0
+    desktop_token = ""  # non-empty only for the Tauri-launched local engine; never logged
 
     def log_message(self, *a):
         pass
+
+    def _desktop_request(self):
+        """The Tauri shell's per-launch token. Browser mode keeps the Origin/header checks."""
+        want = (self.desktop_token or "").encode("utf-8")
+        got = (self.headers.get("X-LFG-Desktop") or "").encode("utf-8")
+        return bool(want) and hmac.compare_digest(got, want)
 
     def _send(self, code, body, ctype, csp=PAGE_CSP, extra=None):
         data = body.encode() if isinstance(body, str) else body
@@ -544,13 +843,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", (extra or {}).pop("Cache-Control", "no-store"))
         if csp:
             self.send_header("Content-Security-Policy", csp)
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):  # the page went away first (a reload, a cancelled poll)
+            self.close_connection = True
 
     def do_GET(self):
         host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
@@ -562,7 +864,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if u.path.startswith("/assets/"):
             return self._asset(u.path[len("/assets/"):])
         if u.path.startswith("/api/"):
-            if self.headers.get("X-LFG") != "1":  # only the dashboard's own scripts may read the API
+            # Browser: the dashboard's own X-LFG header. Desktop: the Tauri shell's per-launch token.
+            if not self._desktop_request() and self.headers.get("X-LFG") != "1":
                 return self._send(403, json.dumps({"why": "forbidden"}), "application/json")
             if u.path == "/api/unlocked":  # editing is always on; kept for pages that still ask
                 return self._send(200, json.dumps({"ok": True}), "application/json")
@@ -585,8 +888,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(code, json.dumps({"ok": False, "why": why}), "application/json")
         host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
         origins = {"http://%s:%d" % (h, self.port) for h in ("127.0.0.1", "localhost")}
-        if host not in ("127.0.0.1", "localhost") or self.headers.get("Origin") not in origins \
-                or self.headers.get("X-LFG") != "1":
+        desktop = self._desktop_request()
+        if host not in ("127.0.0.1", "localhost"):
+            return no(403, "forbidden")
+        if not desktop and (self.headers.get("Origin") not in origins or self.headers.get("X-LFG") != "1"):
             return no(403, "forbidden")
         u = urllib.parse.urlsplit(self.path)
         if not u.path.startswith("/api/save/"):
@@ -617,7 +922,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if p.startswith(os.path.realpath(ASSETS) + os.sep) and ext in ASSET_TYPES and os.path.isfile(p):
             with open(p, "rb") as fh:
                 return self._send(200, fh.read(), ASSET_TYPES[ext] + "; charset=utf-8")
+        vendored = os.path.realpath(os.path.join(ASSETS, "vendor")) + os.sep
+        if p.startswith(vendored) and ext in ("js", "css") and os.path.isfile(p + ".gz"):
+            return self._vendored(p + ".gz", ASSET_TYPES[ext])
         return self._send(404, "not found", "text/plain")
+
+    def _vendored(self, gz, ctype="text/javascript"):
+        """A vendored library (ui_assets/vendor), kept gzipped: sent as it is to browsers that take gzip. Its name
+        carries its version, so the browser may keep it."""
+        with open(gz, "rb") as fh:
+            data = fh.read()
+        extra = {"Cache-Control": "public, max-age=31536000, immutable", "Vary": "Accept-Encoding"}
+        if "gzip" in (self.headers.get("Accept-Encoding") or ""):
+            extra["Content-Encoding"] = "gzip"
+        else:
+            data = gzip.decompress(data)
+        return self._send(200, data, ctype + "; charset=utf-8", extra=extra)
 
     def _static(self, rel):
         """Tool-generated views under ~/.lfg/{graphs,ui,omnigraph}. Never JSON/DB files, never the repo."""
@@ -659,8 +979,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def open_editor(port):
-    """Open the dashboard with the edit key in the URL fragment (never sent to a server, never printed)."""
-    return webbrowser.open("http://127.0.0.1:%d/#unlock=%s" % (port, S.edit_key()))
+    """Open the dashboard with the edit key in the URL fragment (never sent to a server, never printed). On a Mac the
+    URL goes to osascript on its stdin (not in its arguments, where `ps` would show the key), and its errors stay
+    out of the terminal: a browser slow to answer ("AppleEvent timed out") still opens the tab when it catches up."""
+    url = "http://127.0.0.1:%d/#unlock=%s" % (port, S.edit_key())
+    if sys.platform != "darwin" or not C.which("osascript"):
+        return webbrowser.open(url)
+    try:
+        cp = subprocess.run([C.which("osascript")], input='open location "%s"' % url, text=True, timeout=150,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    except (OSError, subprocess.TimeoutExpired):
+        cp = None
+    if cp is None or (cp.returncode and "-1712" not in (cp.stderr or "")):  # couldn't ask the browser at all
+        print("Open http://127.0.0.1:%d in your browser." % port)
+        return False
+    return True
 
 
 def watch_jobs(quiet=False):
@@ -713,7 +1046,9 @@ def watch_jobs(quiet=False):
                       else "See the scan log on the Checks page",
                       "#checks", rid, ok=bool(fresh and res.get("gate") == "OK"))
             C.write_json(p, dict(job, announced=True))
-    if os.path.exists(C.lfg_path("todos.json")) and '"linear_job"' in C.read_text(C.lfg_path("todos.json")):
+    from . import lintick as LT
+    if os.path.exists(C.lfg_path("todos.json")) and ('"linear_job"' in C.read_text(C.lfg_path("todos.json"))
+                                                    or LT.busy()):
         from . import todos as T
         T.listing()
 
@@ -730,22 +1065,107 @@ def _watcher(every=4):
         time.sleep(every)
 
 
-def serve(port, open_browser=True):
+MALLOC_NOISE = re.compile(rb"^\S+\(\d+\) MallocStackLogging: ")
+
+
+def _quiet_stderr():
+    """On a Mac whose environment sets MallocStackLogging, every process `lfg ui` starts (git, gh, claude) prints
+    "Python(pid) MallocStackLogging: …" lines, some in the instant after fork, before its own stderr is set up, so
+    they land in the terminal. The variable is dropped for what this process starts, and its stderr goes through a
+    filter that drops those lines and passes everything else through. Returns a function that puts stderr back."""
+    if sys.platform != "darwin":
+        return lambda: None
+    for k in [k for k in os.environ if k.startswith("MallocStackLogging")]:
+        os.environ.pop(k)  # what this process starts doesn't log (or complain) either
+    try:
+        real, (r, w) = os.dup(2), os.pipe()
+        os.dup2(w, 2)
+        os.close(w)
+    except OSError:
+        return lambda: None
+
+    def pump():
+        buf = b""
+        while True:
+            try:
+                chunk = os.read(r, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf += chunk
+            *lines, buf = buf.split(b"\n")
+            out = b"".join(ln + b"\n" for ln in lines if not MALLOC_NOISE.match(ln))
+            if out:
+                try:
+                    os.write(real, out)
+                except OSError:
+                    pass
+        if buf and not MALLOC_NOISE.match(buf):
+            os.write(real, buf)
+    threading.Thread(target=pump, daemon=True).start()
+
+    def restore():
+        try:
+            sys.stderr.flush()
+            os.dup2(real, 2)
+        except (OSError, ValueError):
+            pass
+    return restore
+
+
+class Server(http.server.ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        """A page that hangs up before its answer is sent is normal, not an error worth a traceback."""
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
+
+
+def _desktop_parent_watch(parent, every=2.0):
+    """LFG Desktop's engine belongs to the app that started it. If that app goes away without stopping it
+    (a crash, a force quit, a dev rebuild), stop cleanly instead of running on, invisible, as an orphan."""
+    import signal
+    while True:
+        time.sleep(every)
+        if os.getppid() != parent:
+            os.kill(os.getpid(), signal.SIGINT)  # the same clean shutdown as Ctrl-C: sessions, terminals, power
+            return
+
+
+def serve(port, open_browser=True, desktop_token=""):
+    """Serve the dashboard. `desktop_token` is the Tauri shell's per-launch secret (never logged)."""
     Handler.port = port
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    Handler.desktop_token = str(desktop_token or "")
+    srv = Server(("127.0.0.1", port), Handler)
     srv.daemon_threads = True
     # tool/MCP checks take a few seconds; warm them so the first overview shows every integration
     threading.Thread(target=dash.tools, daemon=True).start()
     from . import notify as N
     N.DESK["port"] = port  # macOS notifications when no dashboard tab is in front
     threading.Thread(target=_watcher, daemon=True).start()  # announces finished AI jobs, scans and checks
+    if Handler.desktop_token:
+        threading.Thread(target=_desktop_parent_watch, args=(os.getppid(),), daemon=True).start()
     print("LFG dashboard: http://127.0.0.1:%d  (Ctrl-C to stop)" % port)
     if open_browser:
         threading.Timer(0.5, open_editor, (port,)).start()
+    restore = _quiet_stderr()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         from . import claudesess as CS
-        CS.stop_all()  # live sessions end with the dashboard; each can be continued later
+        from . import term as TM
+        try:
+            print("\nStopping: live sessions get a few seconds to finish (Ctrl-C again to end them now)…")
+            CS.stop_all()  # live sessions end with the dashboard; each can be continued later
+        except KeyboardInterrupt:
+            CS.stop_all(now=True)
+        TM.stop_all()  # and its terminals
+        try:
+            from . import desktop as D
+            D.stop_all()  # release any keep-awake assertion
+        except Exception:
+            pass
+        restore()

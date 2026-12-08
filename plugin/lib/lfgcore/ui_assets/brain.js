@@ -1,0 +1,182 @@
+/* Personal Brain: local, verified decisions and learnings. Loaded after app.js.
+   Export/import is manual only; personal scope is never exported. */
+(function () {
+  "use strict";
+  if (typeof PAGES === "undefined") return;
+
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const api = (view, params = {}) => window.api(view, params);
+  const save = (what, body) => window.save(what, body);
+  const toast = t => (typeof window.toastText === "function" ? window.toastText(t) : console.log(t));
+  const ago = window.ago || (t => t || "");
+  const desktop = () => !!window.__LFG_DESKTOP__;
+
+  const TYPES = ["decision", "contract", "invariant", "learning", "suppression", "source", "question", "preference"];
+  const SCOPES = ["personal", "repository", "shareable"];
+  const STATUSES = ["proposed", "accepted", "superseded", "rejected", "archived"];
+  const toneFor = s => s === "accepted" ? "ok" : s === "proposed" ? "warn" : s === "superseded" ? "" : "bad";
+
+  function statCards(s) {
+    const stat = (label, value, sub) => `<div class="stat"><div class="k">${esc(label)}</div><div class="v">${value}</div><div class="s">${esc(sub || "")}</div></div>`;
+    return `<div class="cols">
+      ${stat("Knowledge", s.count || 0, "on this Mac")}
+      ${stat("Accepted", s.accepted || 0, "usable by LFG")}
+      ${stat("Proposed", s.proposed || 0, "waiting for you")}
+      ${stat("Shareable", s.shareable || 0, "manual export only")}
+      ${stat("Stale", s.stale || 0, "needs re-verifying")}
+    </div>`;
+  }
+
+  function itemRow(i) {
+    const evidence = (i.evidence || []).map(e => `<span class="tag">${esc(e.type || "evidence")}: ${esc(e.ref || "")}</span>`).join(" ");
+    return `<div class="brain-item" data-brain-id="${esc(i.id)}">
+      <div class="brain-item-top">
+        <span class="tag ${toneFor(i.status)}">${esc(i.status)}</span>
+        <span class="tag">${esc(i.type)}</span>
+        <span class="tag ${i.scope === "shareable" ? "blue" : ""}">${esc(i.scope)}</span>
+        ${i.stale && i.stale.length ? '<span class="tag bad">stale</span>' : ""}
+        <span class="grow"></span>
+        <span class="muted small">${esc(i.confidence)}${i.updated_at ? ` · ${ago(i.updated_at)}` : ""}</span>
+      </div>
+      <div class="brain-statement">${esc(i.statement)}</div>
+      ${i.rationale ? `<div class="brain-rationale">${esc(i.rationale)}</div>` : ""}
+      <div class="brain-meta">
+        ${i.source ? `<span>${esc(i.source)}</span>` : ""}
+        ${i.paths && i.paths.length ? `<span class="mono">${esc(i.paths.join(", "))}</span>` : ""}
+        ${evidence}
+      </div>
+      <div class="brain-actions">
+        ${i.status === "proposed" ? '<button class="btn tiny primary" data-brain="accept">Accept</button>' : ""}
+        ${i.status === "accepted" && i.scope !== "shareable" ? '<button class="btn tiny" data-brain="shareable">Make shareable</button>' : ""}
+        ${i.scope === "shareable" ? '<button class="btn tiny" data-brain="share">Share…</button>' : ""}
+        <button class="btn tiny" data-brain="verify">Verify</button>
+        ${i.status !== "archived" ? '<button class="btn tiny" data-brain="archive">Archive</button>' : ""}
+      </div>
+    </div>`;
+  }
+
+  function formHtml() {
+    return `<div class="brain-form">
+      <div class="row"><input id="br-statement" class="grow" placeholder="Decision or learning, in one sentence">
+        <select id="br-type">${TYPES.map(t => `<option>${t}</option>`).join("")}</select></div>
+      <textarea id="br-rationale" rows="3" placeholder="Why, evidence, and what it applies to"></textarea>
+      <div class="row">
+        <select id="br-scope">${SCOPES.map(s => `<option value="${s}">${s}</option>`).join("")}</select>
+        <input id="br-paths" class="grow" placeholder="Paths (optional, comma separated)">
+        <button class="btn primary small" id="br-save">Save proposal</button>
+      </div>
+      <p class="muted small">Proposals are private by default. A person accepts and reclassifies before anything is shared.</p>
+    </div>`;
+  }
+
+  async function brainPage() {
+    const d = await api("desktop_brain");
+    const items = d.items || [];
+    return `${head("Brain", "Decisions, contracts and lessons from your work — private on this Mac, verified against the code, shared only when you export them.")}
+      <div class="brain-toolbar">
+        <input id="br-q" type="search" placeholder="Search decisions, paths, symbols…">
+        <select id="br-scope-filter"><option value="">All scopes</option>${SCOPES.map(s => `<option>${s}</option>`).join("")}</select>
+        <select id="br-status-filter"><option value="">All statuses</option>${STATUSES.map(s => `<option>${s}</option>`).join("")}</select>
+        <span class="grow"></span>
+        <button class="btn small" id="br-refresh">Rebuild index</button>
+        <button class="btn small primary" id="br-add">Add knowledge</button>
+      </div>
+      ${statCards(d.stats || {})}
+      <div id="br-form" hidden>${formHtml()}</div>
+      <div class="section">
+        <div class="brain-io">
+          <button class="btn small" id="br-export">Export .lfgbrain…</button>
+          <button class="btn small" id="br-import">Import .lfgbrain…</button>
+          <span class="muted small">Manual only. Personal knowledge never leaves the Mac.</span>
+        </div>
+        <div id="br-list">${items.length ? items.map(itemRow).join("") : empty("No knowledge yet", "Add a decision or let LFG learn from your reviews and runs.")}</div>
+      </div>`;
+  }
+
+  PAGES.brainpage = brainPage;
+  if (typeof TITLES !== "undefined") TITLES.brainpage = "Brain";
+  if (Array.isArray(NAV_GROUPS)) {
+    const g = NAV_GROUPS.find(([, ks]) => ks.includes("knowledge"));
+    if (g && !g[1].includes("brainpage")) g[1].push("brainpage");
+  }
+
+  window.wireBrain = function (root) {
+    const reload = async () => { const d = await api("desktop_brain");
+      const list = $("#br-list", root); if (list) list.innerHTML = (d.items || []).length ? d.items.map(itemRow).join("") : empty("No knowledge yet", "Add a decision or let LFG learn from your reviews and runs."); };
+    const filter = async () => {
+      const q = $("#br-q", root).value.trim();
+      const scope = $("#br-scope-filter", root).value;
+      const status = $("#br-status-filter", root).value;
+      const d = await api("desktop_brain", { q, scope, status });
+      $("#br-list", root).innerHTML = (d.items || []).length ? d.items.map(itemRow).join("") : empty("Nothing matches", "Try another search or filter.");
+    };
+    ["#br-q", "#br-scope-filter", "#br-status-filter"].forEach(s => { const el = $(s, root); if (el) el.oninput = filter; });
+    $("#br-refresh", root)?.addEventListener("click", async () => { await api("desktop_brain", { refresh: 1 }); await reload(); toast("Index rebuilt"); });
+    $("#br-add", root)?.addEventListener("click", () => { const f = $("#br-form", root); f.hidden = !f.hidden; });
+    $("#br-save", root)?.addEventListener("click", async () => {
+      const statement = $("#br-statement", root).value.trim();
+      if (!statement) return toast("Write the decision first");
+      const paths = $("#br-paths", root).value.split(",").map(s => s.trim()).filter(Boolean);
+      await save("desktop_brain_propose", { item: {
+        statement,
+        type: $("#br-type", root).value,
+        scope: $("#br-scope", root).value,
+        rationale: $("#br-rationale", root).value,
+        paths,
+        repo: window.__lfgState?.repo || "",
+      }});
+      $("#br-form", root).hidden = true;
+      await reload();
+      toast("Saved as a proposal");
+    });
+    $("#br-export", root)?.addEventListener("click", async () => {
+      const dest = prompt("Save the .lfgbrain bundle where? (a folder path; .zip is added if you choose zip)");
+      if (!dest) return;
+      const zip = confirm("Make a zip file? OK = zip, Cancel = folder");
+      try {
+        const r = await save("desktop_brain_export", { dest, repo: window.__lfgState?.repo || "", zip, ids: [] });
+        toast(`Exported ${r.count || 0} items to ${r.path}`);
+      } catch (e) { toast(e.message || "Export failed"); }
+    });
+    $("#br-import", root)?.addEventListener("click", async () => {
+      const path = prompt("Path to a .lfgbrain folder or zip?");
+      if (!path) return;
+      try {
+        const plan = await save("desktop_brain_import_preview", { path });
+        if (plan.available === false) return toast(plan.why || "Couldn't read that bundle");
+        const s = plan.summary || {};
+        if (!confirm(`Import ${s.add || 0} new, ${s.update || 0} updates, ${s.conflict || 0} conflicts, ${s.duplicate || 0} duplicates?`)) return;
+        const r = await save("desktop_brain_import", { path, choices: {} });
+        toast(`Imported ${r.imported || 0} items`);
+        await reload();
+      } catch (e) { toast(e.message || "Import failed"); }
+    });
+    $$("[data-brain]", root).forEach(b => b.onclick = async () => {
+      const card = b.closest("[data-brain-id]");
+      const id = card.dataset.brainId;
+      const action = b.dataset.brain;
+      try {
+        if (action === "accept") await save("desktop_brain_accept", { id });
+        if (action === "shareable") await save("desktop_brain_accept", { id, scope: "shareable" });
+        if (action === "archive") await save("desktop_brain_status", { id, status: "archived" });
+        if (action === "verify") {
+          const r = await save("desktop_brain_verify", { id, root: "" });
+          toast(r.stale && r.stale.length ? `Stale: ${r.stale.join(", ")}` : "Verified against the code");
+        }
+        if (action === "share") {
+          const channel = prompt("Share to Slack or Teams? Type slack or teams", "slack");
+          if (!channel) return;
+          const r = await save("desktop_share", { id, channel });
+          if (r.text) {
+            await navigator.clipboard.writeText(r.text).catch(() => {});
+            toast("Copied to clipboard. Paste it in " + (channel === "teams" ? "Teams" : "Slack"));
+          }
+        }
+        if (action !== "share") await reload();
+      } catch (e) { toast(e.message || "That didn't work"); }
+    });
+  };
+})();

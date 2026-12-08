@@ -5,3 +5,7 @@ __pycache__/
 .claude/
 *.zip
 .venv/
+desktop/node_modules/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+desktop/dist/

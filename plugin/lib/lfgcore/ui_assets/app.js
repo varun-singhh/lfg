@@ -2,7 +2,7 @@
 (h => { if (!h || h === "#" || /^#(lfg|onboarding|unlock=)/.test(h)) document.body.classList.add("bare"); })(location.hash);
 /* Appearance (Settings → Appearance), kept per browser: mode, a light and a dark theme, accent, density, text size,
    glow and motion. Applied before the first paint, and again when the system switches light/dark. */
-const AP_DEFAULT = { mode: "system", light: "lfg", dark: "midnight", accent: "orange", density: "comfortable", text: "m", glow: "on", motion: "on" };
+const AP_DEFAULT = { mode: "system", light: "lfg", dark: "graphite", accent: "orange", density: "comfortable", text: "m", glow: "on", motion: "on", sky: "constellations" };
 function apRead() {
   try {
     const saved = JSON.parse(localStorage.getItem("lfg.appearance") || "{}");
@@ -15,7 +15,7 @@ function apApply(a) {
   const dark = a.mode === "dark" || (a.mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
   const r = document.documentElement.dataset;
   r.mode = dark ? "dark" : "light"; r.theme = dark ? a.dark : a.light;
-  r.accent = a.accent; r.density = a.density; r.text = a.text; r.glow = a.glow; r.motion = a.motion;
+  r.accent = a.accent; r.density = a.density; r.text = a.text; r.glow = a.glow; r.motion = a.motion; r.sky = a.sky || "none";
 }
 function apSet(k, v) { const a = apRead(); a[k] = v; a.v = 2; try { localStorage.setItem("lfg.appearance", JSON.stringify(a)); } catch (e) { /* private window: this visit only */ } apApply(a); apFavicon(); return a; }
 /* The logo, drawn in the accent colour (inline, so it follows the theme); the favicon is rebuilt to match. */
@@ -75,12 +75,28 @@ const plural = (k, w) => `${n(k)} ${w}${k === 1 ? "" : "s"}`;
 const words = s => String(s || "").replace(/[-_]+/g, " ").replace(/\.md$/, "");
 const state = { repo: localStorage.getItem("lfg.repo") || "", branch: "", repos: [], cache: {} };
 const branchPref = () => "lfg.branch." + state.repo;
+const desktopToken = () => window.__LFG_DESKTOP_TOKEN__ || "";
+const lfgHeaders = (extra = {}) => Object.assign({ "X-LFG": "1" },
+  desktopToken() ? { "X-LFG-Desktop": desktopToken() } : {}, extra);
+window.__lfgHeaders = lfgHeaders;
+window.__lfgState = state;
 
 async function api(view, params = {}) {
   const q = new URLSearchParams({ repo: state.repo, ...(state.branch ? { branch: state.branch } : {}), ...params });
-  const r = await fetch(`/api/${view}?${q}`, { headers: { "X-LFG": "1" } });
+  const r = await fetch(`/api/${view}?${q}`, { headers: lfgHeaders() });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  return r.json();
+  return staleServer(await r.json());
+}
+/* The page is read fresh from disk on every reload, but `lfg ui` keeps the Python it started with: after an update,
+   until it's restarted, newer requests get "unknown view", "unknown action" or "unknown setting" (the page only
+   sends names it knows, so these mean the server is older than the page). Say what to do instead. */
+const STALE = "LFG was updated, but the running `lfg ui` is still the old version: stop it (Ctrl-C in its terminal) and run `lfg ui` again.";
+function staleServer(d) {
+  if (d && ["unknown view", "unknown action", "unknown setting"].includes(d.why)) {
+    d.why = STALE;
+    if (!state.staleSaid) { state.staleSaid = true; toastText("Restart lfg ui to finish the update"); }
+  }
+  return d;
 }
 
 const repoName = (id = state.repo) => (state.repos || []).find(x => x.id === id)?.name || id;
@@ -345,9 +361,13 @@ function md(text, link) {
   while (i < L.length) {
     const l = L[i];
     if (/^```/.test(l)) {
-      flush(); const buf = []; i++;
+      flush(); const buf = [], lang = (/^```\s*([\w+-]*)/.exec(l)[1] || "").toLowerCase(); i++;
       while (i < L.length && !/^```/.test(L[i])) buf.push(L[i++]);
-      i++; out += `<pre><code>${esc(buf.join("\n"))}</code></pre>`; continue;
+      i++;
+      const src = buf.join("\n");
+      out += lang === "mermaid" ? `<div class="md-diagram" data-mermaid="${esc(src)}"><pre><code>${esc(src)}</code></pre></div>`  // drawn by drawDiagrams
+        : `<pre><code>${esc(src)}</code></pre>`;
+      continue;
     }
     if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < L.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(L[i + 1])) {
       flush();
@@ -382,14 +402,89 @@ function md(text, link) {
   return out;
 }
 
+/* ```mermaid blocks become diagrams wherever Markdown is shown (docs, run files, chats). The renderer is vendored
+   (ui_assets/vendor, served gzipped from 127.0.0.1) and loaded only once a page has a diagram. Until it's drawn, or
+   if it can't be, the block shows its source. Colours come from the app's theme. */
+const MERMAID_JS = "/assets/vendor/mermaid-12.2.0.min.js";
+let mermaidLoad = null, mermaidKey = "", mermaidSeq = 0;
+function loadMermaid() {
+  if (!mermaidLoad) mermaidLoad = new Promise((ok, no) => {
+    const sc = document.createElement("script");
+    sc.src = MERMAID_JS; sc.onload = () => ok(window.mermaid);
+    sc.onerror = () => { mermaidLoad = null; no(new Error("the diagram renderer didn't load")); };
+    document.head.append(sc);
+  });
+  return mermaidLoad;
+}
+function mermaidTheme() {
+  if (state.printLight) return { theme: "default", themeVariables: { fontFamily: "-apple-system, Helvetica, Arial, sans-serif", fontSize: "13px" } };
+  const cs = getComputedStyle(document.documentElement), v = k => cs.getPropertyValue(k).trim();
+  const page = v("--page"), rgb = /^#([0-9a-f]{6})$/i.exec(page);
+  const dark = rgb ? parseInt(rgb[1].slice(0, 2), 16) + parseInt(rgb[1].slice(2, 4), 16) + parseInt(rgb[1].slice(4), 16) < 384 : matchMedia("(prefers-color-scheme: dark)").matches;
+  return { theme: "base", themeVariables: { darkMode: dark, background: v("--surface"), fontFamily: getComputedStyle(document.body).fontFamily, fontSize: "14px",
+    primaryColor: v("--soft-2"), primaryTextColor: v("--text"), primaryBorderColor: v("--blue"), secondaryColor: v("--soft"), tertiaryColor: v("--surface"),
+    lineColor: v("--muted"), textColor: v("--text"), nodeTextColor: v("--text"), clusterBkg: v("--soft"), clusterBorder: v("--line-2"), edgeLabelBackground: v("--surface") } };
+}
+async function drawDiagrams(root = document) {
+  const boxes = $$(".md-diagram:not([data-drawn])", root);
+  if (!boxes.length) return;
+  boxes.forEach(b => { b.dataset.drawn = "1"; });
+  let mm;
+  try { mm = await loadMermaid(); } catch (e) { boxes.forEach(b => b.insertAdjacentHTML("beforeend", `<div class="md-diagram-err">${esc(e.message)}</div>`)); return; }
+  const theme = mermaidTheme(), key = JSON.stringify(theme);
+  if (key !== mermaidKey) { mm.initialize(Object.assign({ startOnLoad: false, securityLevel: "strict" }, theme)); mermaidKey = key; }
+  for (const b of boxes) {
+    const id = "mmd-" + (++mermaidSeq);
+    try {
+      const { svg } = await mm.render(id, b.dataset.mermaid);
+      b.innerHTML = `${svg}<button class="icon-btn md-diagram-x" data-diagram-open aria-label="Open larger" title="Open larger">⤢</button>`;
+      b.classList.add("drawn");
+      sizeDiagram($("svg", b), b.clientWidth - 36, .8);
+      if (b.scrollWidth > b.clientWidth + 4) { b.classList.add("overflows"); b.insertAdjacentHTML("beforeend", '<div class="md-diagram-more"><span>Wider than the page: scroll sideways, or</span><button class="btn small" data-diagram-open>Open larger</button></div>'); }
+    } catch (e) {
+      b.insertAdjacentHTML("beforeend", `<div class="md-diagram-err">Couldn't draw this diagram: ${esc(String((e && e.message) || e).split("\n")[0])}</div>`);
+    } finally { const junk = document.getElementById("d" + id); if (junk) junk.remove(); }  // mermaid's scratch element
+  }
+}
+/* A diagram fits its box unless that would shrink it below `least` of its real size (its text would be too small
+   to read); then it keeps that size and the box scrolls sideways. */
+function sizeDiagram(svg, room, least) {
+  if (!svg || !svg.viewBox || !svg.viewBox.baseVal.width) return;
+  const w = svg.viewBox.baseVal.width, shown = Math.round(Math.min(w, Math.max(room, w * least)));
+  svg.style.maxWidth = "none"; svg.style.width = shown + "px"; svg.style.height = "auto";
+}
+let diagramQueued = false;
+new MutationObserver(() => {  // new Markdown on the page (a route, a drawer, a chat refresh): draw its diagrams
+  if (diagramQueued || !document.querySelector(".md-diagram:not([data-drawn])")) return;
+  diagramQueued = true;
+  requestAnimationFrame(() => { diagramQueued = false; drawDiagrams(); });
+}).observe(document.documentElement, { childList: true, subtree: true });
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-diagram-open]");
+  if (!b) return;
+  const svg = b.closest(".md-diagram").querySelector("svg");
+  if (!svg) return;
+  openDrawer("Diagram", `<div class="dg-tools"><button class="btn small" data-zoom="-">−</button><button class="btn small" data-zoom="1">100%</button><button class="btn small" data-zoom="+">+</button><button class="btn small" data-zoom="fit">Fit</button><span class="muted small" id="dg-pct"></span></div>
+    <div class="md-diagram drawn big" data-drawn="1">${svg.outerHTML}</div>`);
+  const drawer = $("#drawer"), big = $("#drawer-body .md-diagram svg"), w = big.viewBox.baseVal.width;
+  drawer.classList.add("wide");  // removed when the drawer closes
+  let z = 1;
+  const zoom = to => { z = Math.min(3, Math.max(.2, to)); big.style.maxWidth = "none"; big.style.width = Math.round(w * z) + "px"; big.style.height = "auto"; $("#dg-pct").textContent = Math.round(z * 100) + "%"; };
+  const fit = () => zoom(($("#drawer-body .md-diagram").clientWidth - 8) / w);
+  $$("#drawer-body [data-zoom]").forEach(x => x.onclick = () => { const k = x.dataset.zoom; if (k === "fit") fit(); else zoom(k === "1" ? 1 : z * (k === "+" ? 1.25 : .8)); });
+  zoom(1);
+});
+
 // ------------------------------------------------------------------ drawer (file viewer)
-function openDrawer(title, html) {
+function openDrawer(title, html, exp) {
+  $("#drawer").classList.remove("wide", "td-x");
   $("#drawer-title").textContent = title;
+  $("#drawer-x").innerHTML = exp ? exportBtn(typeof exp === "function" ? exp : () => exp, "drawer") : "";
   $("#drawer-body").innerHTML = html;
   $("#drawer").hidden = false;
   mountTables($("#drawer-body"));
 }
-function closeDrawer() { $("#drawer").hidden = true; }
+function closeDrawer() { $("#drawer").hidden = true; $("#drawer").classList.remove("wide", "td-x"); if (state.tdSel) { state.tdSel = null; $$(".tdr.sel").forEach(x => x.classList.remove("sel")); } }
 function renderFile(name, text) {
   if (/\.md$/i.test(name)) return `<div class="md">${md(frontMatter(text).body)}</div>`;
   if (/\.json$/i.test(name)) {
@@ -496,6 +591,112 @@ const JSON_VIEWS = {
   "ready.json": d => `<p>${st(d.green ? "green" : "red")}</p>${readyChecks(d.checks)}`,
   "07-shipcheck.json": d => `<p>${st(d.pass ? "pass" : "fail")}</p>${(d.part_a || {}).note ? `<p class="muted">${txt(d.part_a.note)}</p>` : ""}${shipChecks(shipItems(d))}${moreDetails(d, ["pass", "part_a", "part_b", "checklist", "ts", "run", "run_id"])}`,
 };
+/* ------------------------------------------------------------------ export: Markdown and PDF
+   Anything worth sharing has an Export button: a Markdown file, Markdown on the clipboard, or a PDF (the browser's
+   Save as PDF, from a clean light print view). Pages hand over a title and the Markdown; results kept as JSON (scans,
+   reviews, tasks, checks) are written out the way the page shows them. */
+const sevWord = v => { const k = String(v || "").toLowerCase(); return k ? k.charAt(0).toUpperCase() + k.slice(1) : ""; };
+const mdCell = v => String(v ?? "").replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+function mdOf(v, depth = 0) {  // any JSON, readable: lists, tables for lists of flat objects, labelled fields
+  if (v == null || v === "") return "";
+  if (typeof v !== "object") return String(v);
+  if (Array.isArray(v)) {
+    if (!v.length) return "_None_";
+    if (v.every(x => x == null || typeof x !== "object")) return v.map(x => `- ${x}`).join("\n");
+    const keys = [...new Set(v.flatMap(x => Object.keys(x || {})))];
+    if (keys.length <= 6 && v.every(x => Object.values(x || {}).every(y => y == null || typeof y !== "object")))
+      return `| ${keys.map(label).join(" | ")} |\n| ${keys.map(() => "---").join(" | ")} |\n${v.map(x => `| ${keys.map(k => mdCell(x[k])).join(" | ")} |`).join("\n")}`;
+    return v.map((x, i) => `${"#".repeat(Math.min(6, depth + 3))} ${i + 1}\n\n${mdOf(x, depth + 1)}`).join("\n\n");
+  }
+  return Object.entries(v).filter(([, x]) => x != null && x !== "" && !(Array.isArray(x) && !x.length)).map(([k, x]) =>
+    typeof x === "object" ? `**${label(k)}**\n\n${mdOf(x, depth + 1)}` : `**${label(k)}:** ${x}`).join("\n\n");
+}
+function findingMd(f) {
+  const ev = [].concat(f.evidence || []).map(String);
+  const head = f.title || f.finding || f.message || (f.type === "vuln" && f.item ? `${f.item} has a known vulnerability (${f.id})` : ev[0] && f.type === "code" ? ev[0] : f.item || f.id) || "Finding";
+  const more = f.title ? f.detail || f.finding || f.message : f.detail;
+  const where = f.file ? f.file + (f.line ? ":" + f.line : "") : f.where || f.package || f.target || "";
+  const tags = [sevWord(f.severity), f.blocking === true ? "must fix before shipping" : "", f.axis ? AXIS[f.axis] || words(f.axis) : ""].filter(Boolean).join(" · ");
+  return [`### ${head}`, tags ? `*${tags}*` : "", more || "", f.fix ? `**What to do:** ${f.fix}` : "", f.reachable ? `**Can an attacker reach it?** ${f.reachable}` : "",
+    f.principle && f.principle !== "None" ? `**Based on:** ${f.principle}` : "", where ? `**Where:** \`${where}\`` : "",
+    ev.filter(x => /^https?:\/\//.test(x)).map(u => `[Advisory](${u})`).join(" · ")].filter(Boolean).join("\n\n");
+}
+const findingsMd = (fs, none) => (fs || []).length ? [...fs].sort((a, b) => sevRank(a) - sevRank(b)).map(findingMd).join("\n\n") : `_${none || "Nothing found."}_`;
+const taskMd = t => !t || typeof t !== "object" ? "" : [`### ${t.id ? `${t.id} · ` : ""}${t.description || "Task"}`, `_${t.passes ? "Done" : "To do"}_`,
+  Array.isArray(t.steps) && t.steps.length ? `**Steps**\n\n${t.steps.map((x, i) => `${i + 1}. ${x}`).join("\n")}` : "",
+  t.verification ? `**How we know it works:** ${typeof t.verification === "string" ? t.verification : mdOf(t.verification)}` : "",
+  t.notes ? `**Notes:** ${t.notes}` : "", (t.depends_on || []).length ? `**Waits for:** ${t.depends_on.join(", ")}` : ""].filter(Boolean).join("\n\n");
+const checksMd = cs => (cs || []).length ? `| Check | Result | Details |\n| --- | --- | --- |\n${cs.map(c => `| ${mdCell(CHECK_NAMES[c.name] || c.name)} | ${c.exit === 0 ? "passed" : c.exit == null ? "not run" : "failed"} | ${mdCell(c.exit ? (c.tail || "").split("\n").slice(-3).join(" ") : "")} |`).join("\n")}` : "_No checks recorded._";
+const shipMd = items => items.length ? `| Check | Result | Details |\n| --- | --- | --- |\n${items.map(c => `| ${mdCell(c.check)} | ${c.manual ? "for you to do" : c.status === "n/a" ? "doesn't apply" : c.ok ? "passed" : c.ok == null ? "not run" : "failed"} | ${mdCell(c.detail)} |`).join("\n")}` : "_No checks._";
+const MD_VIEWS = {
+  "06-review.json": d => [`**Verdict:** ${d.verdict || "?"}`, typeof d.summary === "string" ? d.summary : d.summary ? mdOf(d.summary) : "", "## Findings", findingsMd(d.findings, "The review found nothing to change.")].filter(Boolean).join("\n\n"),
+  "05-secure.json": d => [`**Verdict:** ${verdictOf(d.verdict) || "?"}`, d.scope ? `**Checked:** ${d.scope}` : "", "## Findings", findingsMd(d.findings, "No security problems found.")].filter(Boolean).join("\n\n"),
+  "05-pentest.json": d => [`**Status:** ${d.status || "?"}`, d.summary || d.conclusion || "", (d.preflight_failures || []).length ? `## Why it didn't run\n\n${d.preflight_failures.map(x => `- ${x}`).join("\n")}` : "",
+    d.next_steps ? `## What to do next\n\n${d.next_steps}` : "", (d.findings || []).length ? `## Findings\n\n${findingsMd(d.findings)}` : ""].filter(Boolean).join("\n\n"),
+  "tasks.json": d => { const l = Array.isArray(d) ? d : d.tasks || []; return l.length ? l.map(taskMd).join("\n\n") : "_No tasks._"; },
+  "ready.json": d => [`**Checks:** ${d.green ? "green" : "red"}`, checksMd(d.checks)].join("\n\n"),
+  "07-shipcheck.json": d => [`**Ship check:** ${d.pass ? "pass" : "fail"}`, (d.part_a || {}).note || "", shipMd(shipItems(d))].filter(Boolean).join("\n\n"),
+};
+function fileMd(name, text) {  // a run file as Markdown
+  if (/\.md$/i.test(name)) return frontMatter(text).body.trim();
+  if (/\.json$/i.test(name)) {
+    let d; try { d = JSON.parse(text); } catch (e) { d = undefined; }
+    if (d !== undefined) { const v = MD_VIEWS[name.split("/").pop()]; return v ? v(d) : mdOf(d); }
+  }
+  return "```\n" + text + "\n```";
+}
+const EXPORTS = {};
+let exportSeq = 0;
+/* An Export button; `make` returns {title, md} (or a promise of it) when the user picks a format */
+function exportBtn(make, id) {
+  const k = id || "x" + (++exportSeq);
+  EXPORTS[k] = make;
+  return `<button class="btn small xp-btn" data-export="${k}" aria-haspopup="menu" title="Export as Markdown or PDF">${icon("download")}Export</button>`;
+}
+/* Headings in an included document, pushed down `by` levels so they sit under its section (code blocks left alone) */
+function demote(text, by) {
+  let fence = false;
+  return String(text || "").split("\n").map(l => { if (/^\s*```/.test(l)) fence = !fence; return !fence && /^#{1,6}\s/.test(l) ? "#".repeat(Math.min(6, l.match(/^#+/)[0].length + by)) + l.replace(/^#+/, "") : l; }).join("\n");
+}
+const exportName = t => (String(t || "export").replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "export");
+function exportHeader(title) { return `${repoName() ? `${repoName()} · ` : ""}exported ${new Date().toLocaleString()} from LFG`; }
+async function exportAs(how, x) {
+  const body = `# ${x.title}\n\n_${exportHeader(x.title)}_\n\n${String(x.md || "").trim()}\n`;
+  if (how === "md") return ssDownload(exportName(x.title) + ".md", body);
+  if (how === "copy") { await navigator.clipboard.writeText(body); return toastText("Copied as Markdown"); }
+  // PDF: a light print view of just this, then the browser's print dialog (Save as PDF)
+  let box = $("#print-root");
+  if (!box) { box = document.createElement("div"); box.id = "print-root"; document.body.append(box); }
+  box.innerHTML = `<article class="print-doc"><header><h1>${esc(x.title)}</h1><p>${esc(exportHeader(x.title))}</p></header><div class="md">${md(String(x.md || ""), true)}</div></article>`;
+  document.body.classList.add("printing");
+  state.printLight = true;
+  await drawDiagrams(box);
+  state.printLight = false;
+  const was = document.title;
+  document.title = exportName(x.title);  // the PDF's suggested file name
+  const done = () => { document.body.classList.remove("printing"); box.innerHTML = ""; document.title = was; removeEventListener("afterprint", done); };
+  addEventListener("afterprint", done);
+  setTimeout(() => window.print(), 60);
+}
+function toastText(text) { const t = document.createElement("div"); t.className = "xp-toast"; t.textContent = text; document.body.append(t); setTimeout(() => t.remove(), 1600); }
+document.addEventListener("click", async e => {
+  const item = e.target.closest("[data-xp-how]"), btn = e.target.closest("[data-export]"), menu = $(".xp-menu");
+  if (item) {
+    const make = EXPORTS[item.closest(".xp-menu").dataset.for]; menu.remove();
+    if (!make) return;
+    try { await exportAs(item.dataset.xpHow, await make()); } catch (err) { alert(`Couldn't export: ${err.message || err}`); }
+    return;
+  }
+  if (menu && !e.target.closest(".xp-menu")) menu.remove();
+  if (!btn) return;
+  e.preventDefault();
+  const r = btn.getBoundingClientRect(), m = document.createElement("div");
+  m.className = "xp-menu"; m.dataset.for = btn.dataset.export; m.setAttribute("role", "menu");
+  m.innerHTML = `<button role="menuitem" data-xp-how="md">${icon("download")}Markdown file (.md)</button><button role="menuitem" data-xp-how="pdf">${icon("docs")}PDF</button><button role="menuitem" data-xp-how="copy">${icon("copy")}Copy as Markdown</button>`;
+  document.body.append(m);
+  m.style.top = `${r.bottom + 6 + window.scrollY}px`; m.style.left = `${Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8)) + window.scrollX}px`;
+});
+
 /* Skill and rule files start with a YAML header; show its description, not the YAML */
 function frontMatter(text) {
   const m = /^---\n([\s\S]*?)\n---\n?/.exec(String(text || ""));
@@ -590,7 +791,7 @@ function wire(root) {
     e.preventDefault();
     const [run, f] = JSON.parse(a.dataset.runFile);
     const d = await api("file", { run, f });
-    openDrawer(a.textContent, renderFile(f, d.text));
+    openDrawer(a.textContent, renderFile(f, d.text), { title: `${a.textContent} · ${run}`, md: fileMd(f, d.text) });
   });
   $$("[data-rule-module]", root).forEach(a => a.onclick = e => {
     e.preventDefault();
@@ -677,8 +878,8 @@ async function isUnlocked() { return true; }  // editing is always on; the serve
 async function save(what, body) {
   try {
     const r = await fetch(`/api/save/${what}`, { method: "POST", body: JSON.stringify(body),
-      headers: { "X-LFG": "1", "X-LFG-Key": editKey(), "Content-Type": "application/json" } });
-    return await r.json();
+      headers: lfgHeaders({ "X-LFG-Key": editKey(), "Content-Type": "application/json" }) });
+    return staleServer(await r.json());
   } catch (e) { return { ok: false, why: e.message }; }
 }
 function saidMsg(el, d, okText) {
@@ -688,6 +889,7 @@ function saidMsg(el, d, okText) {
 function fieldInput(f, locked) {
   const id = `cfg-${f.key}`, dis = locked ? "disabled" : "", v = f.value;
   if (f.type === "bool") return `<span class="tgl-wrap"><input type="checkbox" id="${id}" data-cfg="${esc(f.key)}" ${v ? "checked" : ""} ${dis} role="switch"><span class="tgl"></span></span>`;
+  if (f.type === "model") return modelPicker(v, { label: false, attr: `id="${id}" data-cfg="${esc(f.key)}" ${dis}` });
   if (f.type === "choice") return `<select id="${id}" data-cfg="${esc(f.key)}" ${dis}>${f.options.map(o => `<option ${o === v ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
   if (f.type === "int") return `<input type="number" id="${id}" data-cfg="${esc(f.key)}" min="${f.min}" max="${f.max}" value="${esc(v)}" ${dis}>`;
   const val = Array.isArray(v) ? v.join(", ") : v ?? "";
@@ -703,7 +905,7 @@ const settingRow = (f, unlocked) => `<label class="set-row" for="cfg-${esc(f.key
 function settingsGroups(cfg, unlocked) {
   const fields = cfg.fields.filter(f => !f.owner && f.key !== "updates.auto_check"), used = new Set();
   const row = f => settingRow(f, unlocked);
-  const card = (title, note, list) => list.length ? `<div class="set-section"><h4>${esc(title)}</h4>${note ? `<p class="muted">${esc(note)}</p>` : ""}${list.map(row).join("")}</div>` : "";
+  const card = (title, note, list) => list.length ? `<div class="set-section"><h4>${esc(title)}</h4>${note ? `<p class="muted">${esc(note)}</p>` : ""}${list.some(f => f.type === "model") ? `<p class="model-key muted small set-model-key"><span>✓ works on your Claude account · models your Claude Code can't run are left out once checked</span> · <a href="#" data-model-check>Check which models work</a></p>` : ""}${list.map(row).join("")}</div>` : "";
   let out = SET_GROUPS.map(([t, n, test]) => { const list = fields.filter(f => test(f.key)); list.forEach(f => used.add(f.key)); return card(t, n, list); }).join("");
   out += card("Other", "", fields.filter(f => !used.has(f.key)));
   return out;
@@ -727,6 +929,9 @@ function settingsAppearance() {
   return `<div class="set-section"><h4>Mode</h4>${row("Light or dark", "System follows your computer's setting.", seg("mode", [["system", "System"], ["light", "Light"], ["dark", "Dark"]]))}</div>
     <div class="set-section"><h4>Light theme</h4><div class="ap-grid">${AP_THEMES.light.map(t => card("light", t)).join("")}</div><p class="muted small">Used in light mode.</p></div>
     <div class="set-section"><h4>Dark theme</h4><div class="ap-grid">${AP_THEMES.dark.map(t => card("dark", t)).join("")}</div><p class="muted small">Used in dark mode.</p></div>
+    <div class="set-section"><h4>Sky</h4><p class="muted small">A very faint backdrop behind your pages. It never sits behind text or cards.</p>
+      <div class="sky-grid">${((window.lfgSky && window.lfgSky.list) || [["none", "None"]]).map(([v, l]) =>
+        `<button class="sky-opt${(a.sky || "none") === v ? " on" : ""}" data-ap="sky" data-v="${v}">${v === "none" ? '<span class="sky-prev sky-p-none"></span>' : `<canvas class="sky-prev" data-sky-prev="${v}"></canvas>`}<span>${l}</span></button>`).join("")}</div></div>
     <div class="set-section"><h4>Look and feel</h4>
       ${row("Accent colour", "Buttons, links, selection and focus.", `<div class="ap-acc">${AP_ACCENTS.map(([v, c]) => `<button class="${a.accent === v ? "on" : ""}" data-ap="accent" data-v="${v}" style="background:${c}" title="${v}" aria-label="${v}"></button>`).join("")}</div>`)}
       ${row("Density", "Compact fits more rows on screen.", seg("density", [["comfortable", "Comfortable"], ["compact", "Compact"]]))}
@@ -741,11 +946,23 @@ document.addEventListener("click", e => {
   if (b) { apSet(b.dataset.ap, b.dataset.v); $$(`[data-ap="${b.dataset.ap}"]`).forEach(x => x.classList.toggle("on", x === b)); return; }
   if (e.target.closest("[data-ap-reset]")) { try { localStorage.removeItem("lfg.appearance"); } catch (err) { /* ignore */ } apApply(); apFavicon(); route({ soft: true }); }
 });
+function settingsSidebar() {
+  return `<div class="set-section"><h4>Sidebar</h4>
+    <div class="set-row"><div><div class="set-label">Pages and their order</div><div class="set-help">Drag pages in the sidebar to reorder them. Right-click a page to hide it (it moves under More) or show it again. ⌘1–⌘9 follow your order.</div></div>
+      <div class="set-input"><button class="btn" data-nav-reset>Reset sidebar</button></div></div></div>`;
+}
+document.addEventListener("click", e => {
+  if (!e.target.closest("[data-nav-reset]")) return;
+  try { localStorage.removeItem("lfg.nav.order"); } catch (err) { /* ignore */ }
+  state.navLayout = sidebarLayout(); saveSidebarLayout(state.navLayout);
+  renderNav((location.hash.slice(1) || "sessions").split("/")[0]);
+  if (typeof toastText === "function") toastText("Sidebar reset");
+});
 function settingsGeneral() {
   const { cfg, unlocked } = state.settings;
-  return `<div class="set-section"><h4>Features</h4><p class="muted">Pick what you use; the sidebar shows only those pages. Changes apply right away.</p>
+  return `${settingsSidebar()}
+    <div class="set-section"><h4>Features</h4><p class="muted">Pick what you use; feature packs add their own settings on the Integrations page.</p>
       <div id="features-section"><div class="loading">Loading features…</div></div>
-      <label class="row mt"><input type="checkbox" id="show-all-pages" ${state.settings?.showAll ? "checked" : ""} ${!unlocked ? "disabled" : ""}> Show every page in the sidebar anyway</label>
       <p class="muted small" style="margin-top:8px"><a href="#onboarding">Run the welcome again</a></p>
     </div>
     <div class="set-section"><h4>Updates</h4>
@@ -755,6 +972,7 @@ function settingsGeneral() {
     ${settingsGroups(cfg, unlocked)}
     <div class="set-actions"><button class="btn primary" id="cfg-save" ${unlocked ? "" : "disabled"}>Save</button><span class="save-msg" id="cfg-msg"></span></div>`;
 }
+function wireSidebarSettings() { /* the sidebar's own editor does this now */ }
 function settingsSkills() {
   const { sk } = state.settings;
   return `<div class="skill-edit"><nav>${sk.skills.map(x => `<a href="#" data-skill="${esc(x.name)}" title="${esc(x.description)}">/lfg:${esc(x.name)}${x.edited ? '<span class="tag">edited</span>' : ""}</a>`).join("")}</nav>
@@ -1107,6 +1325,7 @@ function wireSettings(root) {
   if ($("#int-box", root)) loadIntegrations();
   if ($("#features-section", root)) loadFeatures();
   wireRules(root);
+  fillModels(root);
   const cs = $("#cfg-save", root);
   if (cs) cs.onclick = async () => {
     const values = {};
@@ -1329,12 +1548,54 @@ async function offerTours() {
 }
 
 // ------------------------------------------------------------------ pages
-const NAV = [["sessions", "Studio"], ["todos", "Todos"], ["runs", "Runs"], ["issues", "Issues"], ["review", "Reviews"], ["checks", "Checks"], ["code", "Code"], ["insights", "Insights"], ["docs", "Docs"],
+const NAV = [["sessions", "Studio"], ["inbox", "Overview"], ["todos", "Todos"], ["runs", "Runs"], ["issues", "Issues"], ["review", "Reviews"], ["conflicts", "Conflicts"], ["checks", "Checks"], ["code", "Code"], ["insights", "Insights"], ["docs", "Docs"],
   ["knowledge", "Knowledge"], ["usage", "Usage"], ["skills", "Skills"], ["integrations", "Integrations"], ["settings", "Settings"], ["help", "Help"]];
 const TITLES = Object.fromEntries(NAV);
 TITLES.onboarding = "Welcome"; TITLES.lfg = "Home";
+TITLES.work = "Work"; TITLES.brainpage = "Brain"; TITLES.power = "Memory & Power";
 const PAGES = {};
 state.pages = NAV.map(p => p[0]);  // visible nav pages, set from onboarding
+
+/* The sidebar is deliberately small. Every page stays reachable from ⌘K or Settings; the user chooses what sits
+   in the sidebar and in what order. "Show all" keeps the old behaviour for people who want it. */
+const DEFAULT_NAV = ["sessions", "work", "inbox", "review", "docs", "usage", "integrations", "settings", "help"];
+const DESKTOP_NAV = ["sessions", "work", "inbox", "review", "docs", "usage", "power", "integrations", "settings", "help"];
+const ALL_PAGES = ["sessions", "inbox", "work", "todos", "runs", "issues", "review", "conflicts", "checks", "code", "insights", "docs", "knowledge", "brainpage", "power", "integrations", "usage", "skills", "settings", "help"];
+function sidebarLayout() {
+  let raw = null;
+  try { raw = JSON.parse(localStorage.getItem("lfg.nav.order") || "null"); } catch (e) { raw = null; }
+  const desktop = !!window.__LFG_DESKTOP__;
+  const defaults = desktop ? DESKTOP_NAV : DEFAULT_NAV;
+  if (!raw || raw.version !== 1 || !Array.isArray(raw.items)) {
+    return { version: 1, showAll: false, items: defaults.map(k => ({ k, on: true })) };
+  }
+  const valid = new Set(ALL_PAGES);
+  const seen = new Set();
+  const items = raw.items.filter(it => it && valid.has(it.k) && !seen.has(it.k) && (seen.add(it.k), true))
+    .map(it => ({ k: it.k, on: !!it.on }));
+  // new pages shipped after the user's layout was saved: append hidden, never silently clutter the sidebar
+  for (const k of ALL_PAGES) if (!seen.has(k)) items.push({ k, on: false });
+  return { version: 1, showAll: !!raw.showAll, items };
+}
+function saveSidebarLayout(layout) {
+  try { localStorage.setItem("lfg.nav.order", JSON.stringify(layout)); } catch (e) { /* ignore */ }
+  state.navLayout = layout;
+}
+function sidebarVisible() {
+  const lay = state.navLayout || sidebarLayout();
+  if (lay.showAll) return new Set(NAV.map(p => p[0]).concat(["work", "brainpage", "power"]));
+  return new Set(lay.items.filter(it => it.on).map(it => it.k));
+}
+function sidebarMove(k, dir) {
+  const lay = state.navLayout || sidebarLayout();
+  const i = lay.items.findIndex(it => it.k === k);
+  if (i < 0) return;
+  const j = i + dir;
+  if (j < 0 || j >= lay.items.length) return;
+  const [it] = lay.items.splice(i, 1);
+  lay.items.splice(j, 0, it);
+  saveSidebarLayout(lay);
+}
 
 async function cachedRuns() {
   const key = "runs:" + state.repo;
@@ -1714,6 +1975,138 @@ function heroRun(win) {
   play();
 }
 
+/* ------------------------------------------------------------------ terminal panel
+   ⌘` or Ctrl+` (or the button in the top bar) opens a terminal along the bottom, like Cloud Shell: a real login shell
+   per tab, in the project's folder, run by `lfg ui` on this computer and drawn with xterm.js (vendored). Hidden, the
+   shells keep running; after a reload the panel reattaches and replays their recent output. */
+const XTERM_JS = "/assets/vendor/xterm-6.0.0.min.js", XTERM_FIT_JS = "/assets/vendor/xterm-addon-fit-0.11.0.min.js", XTERM_CSS = "/assets/vendor/xterm-6.0.0.css";
+const TERM = { open: false, max: false, tabs: [], active: null, h: Math.max(160, +localStorage.getItem("lfg.term.h") || 320), load: null };
+function loadXterm() {
+  if (!TERM.load) TERM.load = new Promise((ok, no) => {
+    const css = document.createElement("link"); css.rel = "stylesheet"; css.href = XTERM_CSS; document.head.append(css);
+    const js = src => new Promise((res, rej) => { const sc = document.createElement("script"); sc.src = src; sc.onload = res; sc.onerror = () => rej(new Error("the terminal didn't load")); document.head.append(sc); });
+    js(XTERM_JS).then(() => js(XTERM_FIT_JS)).then(ok, e => { TERM.load = null; no(e); });
+  });
+  return TERM.load;
+}
+function termTheme() {
+  const cs = getComputedStyle(document.documentElement), v = k => cs.getPropertyValue(k).trim();
+  return { background: v("--surface") || "#0d1424", foreground: v("--text") || "#e6ebf5", cursor: v("--blue") || "#2563eb", cursorAccent: v("--surface"), selectionBackground: v("--blue-bg") || "#1d3b6e" };
+}
+const termH = () => TERM.open ? (TERM.max ? Math.round(innerHeight * .78) : TERM.h) : 0;
+function termLayout() {
+  const dock = $("#term-dock");
+  dock.hidden = !TERM.open;
+  dock.style.height = termH() + "px";
+  document.body.classList.toggle("term-open", TERM.open);
+  document.body.style.setProperty("--term-h", termH() + "px");
+  $("#term-btn").setAttribute("aria-expanded", TERM.open);
+  $("#term-btn").classList.toggle("on", TERM.open);
+  if ((location.hash.slice(1) || "").split("/")[0] === "sessions") ssFit(document);
+  const t = TERM.tabs.find(x => x.id === TERM.active);
+  if (t && TERM.open) requestAnimationFrame(() => { try { t.fit.fit(); } catch (e) { /* not drawn yet */ } });
+}
+function termTabs() {
+  $("#term-tabs").innerHTML = TERM.tabs.map((t, i) => `<span class="term-tab${t.id === TERM.active ? " on" : ""}${t.dead ? " dead" : ""}" role="tab" aria-selected="${t.id === TERM.active}" data-term="${t.id}" title="${esc(t.cwd)}">${icon("terminal")}<span>${esc(t.name)}${TERM.tabs.length > 1 ? ` ${i + 1}` : ""}</span><button class="term-x" data-term-x="${t.id}" aria-label="Close this terminal" title="Close (ends its shell)">×</button></span>`).join("");
+}
+function termShow(id) {
+  TERM.active = id;
+  TERM.tabs.forEach(t => { t.el.hidden = t.id !== id; });
+  termTabs();
+  const t = TERM.tabs.find(x => x.id === id);
+  if (t) requestAnimationFrame(() => { try { t.fit.fit(); } catch (e) { /* hidden */ } t.x.focus(); });
+}
+function termAttach(info, replay) {
+  const el = document.createElement("div"); el.className = "term-pane"; $("#term-body").append(el);
+  const x = new window.Terminal({ fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono") || "Menlo, monospace", fontSize: 13, lineHeight: 1.25, cursorBlink: true, scrollback: 5000, theme: termTheme(), allowProposedApi: false });
+  const fit = new window.FitAddon.FitAddon();
+  x.loadAddon(fit); x.open(el);
+  const t = { id: info.id, name: info.name, cwd: info.cwd, x, fit, el, since: replay ? 0 : 0, q: Promise.resolve(), dead: !info.alive };
+  TERM.tabs.push(t);
+  x.onData(d => { if (!t.dead) t.q = t.q.then(() => save("term_input", { id: t.id, data: d })); });
+  x.onResize(({ cols, rows }) => { if (!t.dead) save("term_resize", { id: t.id, cols, rows }); });
+  (async function read() {  // output: each request waits until there is some
+    while (TERM.tabs.includes(t)) {
+      let r;
+      try { r = await api("term_poll", { id: t.id, since: t.since }); } catch (e) { await new Promise(ok => setTimeout(ok, 1500)); continue; }
+      if (r.available === false) { t.dead = true; x.write(`\r\n\x1b[2m[${r.why}]\x1b[0m\r\n`); termTabs(); return; }
+      if (r.data) x.write(Uint8Array.from(atob(r.data), c => c.charCodeAt(0)));
+      t.since = r.next;
+      if (!r.alive) { t.dead = true; x.write(`\r\n\x1b[2m[process exited${r.code != null ? ` with code ${r.code}` : ""}. Close this tab, or press + for a new terminal]\x1b[0m\r\n`); termTabs(); return; }
+    }
+  })();
+  return t;
+}
+async function termNew() {
+  await loadXterm();
+  const r = await save("term_open", { repo: state.repo, cols: 100, rows: 24 });
+  if (!r.ok) return alert(String(r.why || "Couldn't open a terminal.").replace(/`/g, ""));
+  const t = termAttach(r);
+  termShow(t.id);
+  requestAnimationFrame(() => { try { t.fit.fit(); save("term_resize", { id: t.id, cols: t.x.cols, rows: t.x.rows }); } catch (e) { /* ok */ } });
+}
+async function termToggle(force) {
+  TERM.open = force == null ? !TERM.open : force;
+  localStorage.setItem("lfg.term.open", TERM.open ? "1" : "");
+  termLayout();
+  if (!TERM.open) { const a = document.activeElement; if (a && a.closest("#term-dock")) a.blur(); return; }
+  try { await loadXterm(); } catch (e) { alert(e.message); return; }
+  if (!TERM.tabs.length) {  // reattach to shells that are still running (after a reload), else start one
+    const l = await api("terms", { scope: "repo" }).catch(() => ({ terms: [] }));  // this repo's terminals only
+    (l.terms || []).filter(x => x.alive).forEach(x => termAttach(x, true));
+    if (TERM.tabs.length) termShow(TERM.tabs[TERM.tabs.length - 1].id); else await termNew();
+  } else termShow(TERM.active || TERM.tabs[0].id);
+}
+/* Switching project switches the terminal dock to that project's shells, like a VS Code window per folder.
+   Shells of other projects keep running and come back when you return. */
+async function termRepoChanged() {
+  if (!TERM.tabs.length && !TERM.open) return;
+  TERM.tabs.forEach(t => { try { t.x.dispose(); } catch (e) { /* ok */ } t.el.remove(); });
+  TERM.tabs = []; TERM.active = null; termTabs();
+  if (!TERM.open) return;
+  const l = await api("terms", { scope: "repo" }).catch(() => ({ terms: [] }));
+  (l.terms || []).filter(x => x.alive).forEach(x => termAttach(x, true));
+  if (TERM.tabs.length) termShow(TERM.tabs[TERM.tabs.length - 1].id); else await termNew();
+}
+async function termClose(id) {
+  const t = TERM.tabs.find(x => x.id === id);
+  if (!t) return;
+  if (!t.dead && !confirm("Close this terminal? Its shell, and anything running in it, ends.")) return;
+  const wasActive = TERM.active === id;
+  const wasOpen = TERM.open;
+  const index = TERM.tabs.findIndex(x => x === t);
+  TERM.tabs = TERM.tabs.filter(x => x !== t);
+  t.x.dispose(); t.el.remove();
+  if (!t.dead) save("term_close", { id });
+  if (!TERM.tabs.length) { TERM.active = null; termTabs(); if (wasOpen) termToggle(false); return; }
+  // Closing one tab must leave the panel usable: focus the neighbour, and keep the dock open.
+  const next = TERM.tabs[Math.min(TERM.tabs.length - 1, Math.max(0, index))];
+  termShow(wasActive || !TERM.tabs.some(x => x.id === TERM.active) ? next.id : TERM.active);
+  termLayout();
+}
+document.addEventListener("keydown", e => {  // ⌘` or Ctrl+`, from anywhere, the terminal included
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.code === "Backquote" || e.key === "`")) { e.preventDefault(); e.stopPropagation(); termToggle(); }
+}, true);
+document.addEventListener("click", e => {
+  if (e.target.closest("#term-btn")) return termToggle();
+  if (e.target.closest("#term-hide")) return termToggle(false);
+  if (e.target.closest("#term-new")) return termNew();
+  if (e.target.closest("#term-max")) { TERM.max = !TERM.max; $("#term-max").classList.toggle("on", TERM.max); $("#term-max").title = TERM.max ? "Restore" : "Maximise"; return termLayout(); }
+  const x = e.target.closest("[data-term-x]");
+  if (x) { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); return termClose(x.dataset.termX); }
+  const tab = e.target.closest("[data-term]"); if (tab) { e.preventDefault(); return termShow(tab.dataset.term); }
+});
+document.addEventListener("mousedown", e => {  // drag the top edge to resize
+  if (!e.target.closest("#term-grip")) return;
+  e.preventDefault();
+  const y0 = e.clientY, h0 = termH(); TERM.max = false;
+  const move = ev => { TERM.h = Math.max(140, Math.min(innerHeight - 120, h0 + (y0 - ev.clientY))); termLayout(); };
+  const up = () => { removeEventListener("mousemove", move); removeEventListener("mouseup", up); localStorage.setItem("lfg.term.h", TERM.h); };
+  addEventListener("mousemove", move); addEventListener("mouseup", up);
+});
+addEventListener("resize", () => { if (TERM.open) termLayout(); });
+if (localStorage.getItem("lfg.term.open") === "1") setTimeout(() => termToggle(true), 300);
+
 /* The setup guide: run `lfg init` in a repo, turn LFG on for it in Settings, hardened mode, and where to find this
    again. The first time, it opens by itself and has to be finished: no close button, Escape and clicks outside do
    nothing. The ⓘ button in the top bar opens it any time. Steps on Settings light up the real controls, which stay
@@ -1902,7 +2295,7 @@ const PAGE_TOURS = {
     { sel: "#bell", title: "Notifications", body: () => "When a check finishes, a run needs a decision or a review is ready, it shows up here." },
     { sel: "#tour-btn", title: "A tour on every page", body: () => "Press <b>Tour</b> on any page to see what it's for." },
   ],
-  todos: [{ sel: "[data-td-add]", title: "Add a todo", body: () => "Type and press Enter. It's tagged with the project you're in." }, { sel: ".td-st", title: "Status", body: () => "Click the coloured tag to move it along: to do, in progress, done." }, { sel: ".td-a", title: "Linear and notes", body: () => "Turn any todo into a Linear ticket, or add notes." }],
+  todos: [{ sel: "[data-td-add]", title: "Add a todo", body: () => "Type and press Enter. It's tagged with the project you're in." }, { sel: ".tdr-st", title: "Status", body: () => "Click the circle to change the status. For a Linear ticket, it's the team's own states." }, { sel: ".tdr", title: "Everything about it", body: () => "Click a todo to open it: notes, and for a Linear ticket its status, priority, assignee, estimate, labels, branch and comments, each changed right there." }],
   runs: [{ title: "Runs", body: () => "Every request you give LFG becomes a run: brief, plan, build, checks, review and ship, with each stage's files." }, { sel: ".runs-bar", title: "Find a run", body: () => "Search by what it was for, its branch or its issue." }],
   review: [{ title: "Reviews", body: () => "Review pull requests and AI chats here. Open one to see the diff, the comments and a chat beside it." }, { sel: ".rv-top", title: "Start a review", body: () => "Pick a pull request or a chat. LFG reads the diff and its callers before it says anything." }, { title: "Talk to the diff", body: () => "In a review, click a line number to ask about that line, or <b>Discuss</b> on a comment to argue with it. Mark each comment <b>Will fix</b> or <b>Not now</b>." }],
   checks: [{ sel: ".view .cols", title: "Latest checks", body: () => "The newest code review, security check and ship check for this project, and what they found." }, { sel: ".view .tabs", title: "Findings", body: () => "Every finding with what's wrong, why it matters and what to do, sorted by severity." }],
@@ -1918,7 +2311,7 @@ const PAGE_TOURS = {
 };
 Object.keys(PAGE_TOURS).forEach(k => Object.defineProperty(TOURS, "page-" + k, { get: () => PAGE_TOURS[k], enumerable: true }));
 function wireTourButton(key) {
-  const b = $("#tour-btn");
+  const b = $("#tour-btn"); if (b) { b.hidden = true; return; }  // tours live in Help and ⌘K, not on every page
   if (!b) return;
   b.hidden = !PAGE_TOURS[key];
   b.onclick = () => startTour("page-" + key);
@@ -1995,6 +2388,19 @@ const fileRank = f => { const i = FILE_ORDER.findIndex(x => f === x || (x.endsWi
 const runLifeBar = (d, run) => d.owner_name ? "" : `<div class="run-life"><div class="run-tags">${runTags(d)}</div><span class="grow"></span>${d.archived
   ? `<button class="btn small" data-run-needed="1" data-run="${esc(run)}">Needed again</button>`
   : `<button class="btn small" data-run-needed="0" data-run="${esc(run)}" title="Hide it from Active; nothing is deleted">Mark not needed</button>`}</div>`;
+/* A whole run as one document: what it is, its tasks and checks, then every document in pipeline order */
+async function runExport(d, run, files) {
+  const meta = [d.branch ? `**Branch:** \`${d.branch}\`` : "", d.pr ? `**Pull request:** #${d.pr}${d.pr_url ? ` (${d.pr_url})` : ""}` : "", d.issue ? `**Issue:** ${d.issue}` : "",
+    `**Started:** ${new Date(d.created).toLocaleString()}`, d.lane ? `**Lane:** ${d.lane}` : "", `**Run:** \`${run}\``].filter(Boolean).map(x => `- ${x}`).join("\n");
+  const parts = [meta];
+  if (d.tasks_list.length) parts.push(`## Tasks\n\n${d.tasks_list.map(taskMd).join("\n\n")}`);
+  if (d.checks.length) parts.push(`## Checks\n\n${checksMd(d.checks)}`);
+  for (const f of files.filter(f => !["tasks.json", "ready.json"].includes(f.name))) {
+    const x = await api("file", { run, f: f.name });
+    if (x.text && x.text !== "not found") parts.push(`## ${f.label}\n\n${demote(fileMd(f.name, x.text), 2)}`);
+  }
+  return { title: runName(d).split(/\s{2,}|\n/)[0].trim(), md: parts.filter(Boolean).join("\n\n") };
+}
 async function runDetail(run) {
   const [d, all] = await Promise.all([api("run", { run }), cachedRuns()]);
   if (d.available === false) return unavailable(d);
@@ -2010,12 +2416,13 @@ async function runDetail(run) {
   const checks = d.checks.length ? `${recheck}<div class="box items">${readyChecks(d.checks)}</div>` : recheck;
   crumbs("runs", runName(d));
   const docs = files.length ? section("Documents", `<div class="box"><ul class="list">${files.map(f => `<li><a href="#" class="grow" data-run-file='${esc(JSON.stringify([f.run, f.name]))}'>${esc(f.label)}</a><span class="muted small nowrap" title="${esc(f.mtime)}">${ago(f.mtime.replace(" ", "T"))}</span></li>`).join("")}</ul></div>`) : "";
-  if (d.fix) return `${head(runName(d), `On branch <span class="brtag">${esc(d.branch)}</span>${d.pr ? ` · <a href="#review/yours/${esc(d.pr)}">PR #${esc(d.pr)} in Reviews</a>${d.pr_url ? ` · <a href="${esc(d.pr_url)}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>` : ""}` : ""} · started ${ago(d.created)}`, '<a class="back" href="#runs">← All runs</a>')}${runLifeBar(d, run)}
+  const xp = `<div class="page-x">${exportBtn(() => runExport(d, run, files))}<span class="muted small">the whole run: details, tasks, checks and every document</span></div>`;
+  if (d.fix) return `${xp}${head(runName(d), `On branch <span class="brtag">${esc(d.branch)}</span>${d.session ? ` · <a href="#sessions/${esc(d.session)}">Open its session</a>` : ""}${d.pr ? ` · <a href="#review/yours/${esc(d.pr)}">PR #${esc(d.pr)} in Reviews</a>${d.pr_url ? ` · <a href="${esc(d.pr_url)}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>` : ""}` : ""} · started ${ago(d.created)}`, '<a class="back" href="#runs">← All runs</a>')}${runLifeBar(d, run)}
     <div class="panel"${d.fix.working ? " data-run-working" : ""}><div class="row"><b>${d.fix.working ? '<span class="spin"></span> ' : ""}${esc(runLine(d))}</b></div>
       ${d.worktree ? `<p class="muted small">Working in <code>${esc(d.worktree)}</code>. Nothing is committed or pushed; review the changes there with <code>git diff</code>.</p>` : ""}
       ${Object.keys(d.fix.titles || {}).length ? `<div class="box items">${Object.entries(d.fix.titles).map(([i, c]) => [i, c, d.fix.items[i] || (d.fix.working ? { status: "working" } : {})]).map(([i, c, x]) => `<div class="fx-i"><span class="grow fx-t"><span>${esc(c.title || i)}${c.path ? ` <span class="muted small">${esc(c.path.split("/").pop())}${c.line ? ":" + c.line : ""}</span>` : ""}</span>${x.note ? `<span class="fx-note">${esc(x.note)}</span>` : ""}${(x.files || []).length ? `<span class="muted small">${x.files.map(esc).join(", ")}</span>` : ""}</span>${FIX_SAY[x.status] ? tagHtml(...FIX_SAY[x.status]) : ""}</div>`).join("")}</div>` : ""}</div>
     ${docs}`;
-  return `${head(runName(d), `${d.owner_name ? `Filed under ${esc(d.owner_name)} · ` : ""}${d.branch ? `On branch ${esc(d.branch)} · ` : ""}started ${ago(d.created)}`, '<a class="back" href="#runs">← All runs</a>')}${runLifeBar(d, run)}
+  return `${xp}${head(runName(d), `${d.owner_name ? `Filed under ${esc(d.owner_name)} · ` : ""}${d.branch ? `On branch ${esc(d.branch)} · ` : ""}started ${ago(d.created)}`, '<a class="back" href="#runs">← All runs</a>')}${runLifeBar(d, run)}
     ${d.about ? `<p class="about lead">${txt(d.about)}</p>` : ""}
     <div class="panel"><div class="row"><b>${p.finished ? "All steps done" : `${p.done} of ${p.total} steps done`}</b><span class="muted${p.blocked ? " stuck-text" : ""}">${p.finished ? "· the commit message is ready for you to review" : `· next: ${esc(NEXT[p.next])}`}</span></div>
       <div class="progress${p.blocked ? " stuck" : p.finished ? " done" : ""}"><span style="width:${pct(p.done, p.total)}%"></span></div>${steps}</div>
@@ -2105,23 +2512,33 @@ PAGES.checks = async () => {
   const open = r.findings.filter(f => !f.feedback);
   const sum = `<div class="cols">${stat("Latest code review", rev ? say(rev.verdict)[0] : "None yet", rev ? plural(rev.findings, "finding") : "run <code>/lfg:review-coach</code>")}${stat("Latest security check", last ? say(last.verdict)[0] : "None yet", last ? (last.blocking ? `${plural(last.blocking, "problem")} to fix` : "nothing blocking") : "run <code>/lfg:secure</code>")}${stat("Latest ship check", ship ? (ship.pass ? "Passed" : "Failed") : "None yet", ship ? `${ship.ok} of ${ship.total} checks passed${(ship.manual || []).length ? ` · ${ship.manual.length} for you to do` : ""}` : "run <code>/lfg:ship</code>")}</div>`;
   const sevSort = { blocker: 0, critical: 0, high: 1, major: 1, medium: 2, minor: 3, low: 3, nit: 4 };
-  return `${head("Checks", "What the code reviews and security checks found, and the actions LFG stopped to keep your work safe.")}
+  const secMd = x => [`**Result:** ${x.verdict || "?"}${x.blocking ? ` · ${x.blocking} to fix` : ""}`, x.ts ? `**When:** ${new Date(x.ts).toLocaleString()}` : "", x.scope ? `**Checked:** ${x.scope}` : "",
+    Object.entries(x.inventory || {}).some(([, v]) => v) ? `**New things checked:** ${Object.entries(x.inventory).filter(([, v]) => v).map(([k, v]) => `${v} ${words(k)}`).join(", ")}` : "",
+    (x.scanners || []).length ? `**Scanners:** ${x.scanners.map(c => typeof c === "string" ? c : c.name || JSON.stringify(c)).join(", ")}` : "", findingsMd(x.findings, "No security problems found.")].filter(Boolean).join("\n\n");
+  const shipOne = x => [`**Result:** ${x.pass ? "pass" : "fail"} · ${x.ok} of ${x.total} passed`, x.note || "", shipMd((x.checks || []).map(c => ({ check: c.check || c.name, detail: c.detail, manual: c.manual, status: c.status, ok: c.ok })))].filter(Boolean).join("\n\n");
+  const checksExport = () => ({ title: `Checks · ${repoName()}`, md: [
+    `## Latest code review\n\n${rev ? `**Verdict:** ${rev.verdict} · ${plural(rev.findings, "finding")} · run \`${rev.run}\`` : "_None yet._"}`,
+    `## Review findings\n\n${findingsMd(r.findings.map(f => Object.assign({}, f, { detail: [f.detail || "", f.run ? `From run ${f.run}` : "", f.feedback ? `Your call: ${f.feedback}` : ""].filter(Boolean).join(". ") })), "No findings.")}`,
+    `## Latest security check\n\n${last ? secMd(last) : "_None yet._"}`,
+    s.pentest[0] ? `## Latest security test\n\n${MD_VIEWS["05-pentest.json"](s.pentest[0])}` : "",
+    `## Latest ship check\n\n${ship ? shipOne(ship) : "_None yet._"}`].filter(Boolean).join("\n\n") });
+  return `<div class="page-x">${exportBtn(checksExport)}</div>${head("Checks", "What the code reviews and security checks found, and the actions LFG stopped to keep your work safe.")}
     ${sum}
     <div class="section">${tabs("checks", [
       ["review", "Review findings", r.findings.length, () => `<div class="box">${table(r.findings, [
         { k: "severity", label: "How serious", html: x => st(x.severity), sort: x => -(sevSort[String(x.severity).toLowerCase()] ?? 5) },
         { k: "message", label: "Finding", html: x => `${txt(x.title || x.finding || x.message || x.id)}${x.fix ? `<div class="sub clamp">What to do: ${txt(x.fix)}</div>` : ""}${x.file ? `<div class="sub mono">${esc(x.file)}${x.line ? ":" + esc(x.line) : ""}</div>` : ""}<div class="sub">from <a href="#runs/${encodeURIComponent(x.run)}">${esc(runName({ slug: String(x.run || "").slice(14) }))}</a></div>` },
-        { k: "feedback", label: "Your call", html: x => st(x.feedback, "not decided") }], { onRow: x => openDrawer("Review finding", `<div class="readable">${findingCard(x)}</div>`), emptyTitle: "No findings", emptyBody: "Run <code>/lfg:review-coach</code> on a change." })}</div>${open.length ? `<p class="muted small">Record your call with <code>lfg feedback add &lt;id&gt; accept|reject</code>.</p>` : ""}`],
+        { k: "feedback", label: "Your call", html: x => st(x.feedback, "not decided") }], { onRow: x => openDrawer("Review finding", `<div class="readable">${findingCard(x)}</div>`, { title: "Review finding", md: findingMd(x).replace(/^### /, "## ") }), emptyTitle: "No findings", emptyBody: "Run <code>/lfg:review-coach</code> on a change." })}</div>${open.length ? `<p class="muted small">Record your call with <code>lfg feedback add &lt;id&gt; accept|reject</code>.</p>` : ""}`],
       ["security", "Security checks", s.secure.length, () => `<div class="box">${table(s.secure, [
         { k: "verdict", label: "Result", html: x => st(x.verdict) },
         { k: "blocking", label: "Problems to fix", num: true },
         { k: "inventory", label: "New things checked", html: x => esc(Object.entries(x.inventory).filter(([, v]) => v).map(([k, v]) => `${v} ${words(k)}`).join(", ") || "none") },
         { k: "ts", label: "When", html: x => `<span class="nowrap">${ago(x.ts)}</span>` }],
-        { onRow: x => openDrawer("Security check", `<div class="readable"><p>${st(x.verdict)}</p>${x.scope ? `<p class="muted">Checked: ${txt(x.scope)}</p>` : ""}${findingList(x.findings, "No security problems found.")}</div>`) })}</div>`],
+        { onRow: x => openDrawer("Security check", `<div class="readable"><p>${st(x.verdict)}</p>${x.scope ? `<p class="muted">Checked: ${txt(x.scope)}</p>` : ""}${findingList(x.findings, "No security problems found.")}</div>`, { title: `Security check · ${x.run || ""}`, md: secMd(x) }) })}</div>`],
       ["pentest", "Security tests", s.pentest.length, () => `<div class="box">${table(s.pentest, [{ k: "status", label: "Result", html: x => st(x.status) }, { k: "summary", label: "What happened", html: x => `<div class="clamp">${txt(x.summary)}</div>` }, { k: "model", label: "Local model" }],
-        { onRow: x => openDrawer("Security test", `<div class="readable">${JSON_VIEWS["05-pentest.json"](x)}</div>`) })}</div>`],
+        { onRow: x => openDrawer("Security test", `<div class="readable">${JSON_VIEWS["05-pentest.json"](x)}</div>`, { title: `Security test · ${x.run || ""}`, md: MD_VIEWS["05-pentest.json"](x) }) })}</div>`],
       ["ship", "Ship checks", s.shipcheck.length, () => `<div class="box">${table(s.shipcheck, [{ k: "pass", label: "Result", html: x => st(x.pass ? "pass" : "fail") }, { k: "ok", label: "Passed", html: x => `${x.ok} of ${x.total}` }, { k: "failed", label: "What failed", html: x => esc((x.failed || []).join(", ") || "—") }, { k: "ts", label: "When", html: x => `<span class="nowrap">${ago(x.ts)}</span>` }],
-        { onRow: x => openDrawer("Ship check", `<div class="readable"><p>${st(x.pass ? "pass" : "fail")}</p>${x.note ? `<p class="muted">${txt(x.note)}</p>` : ""}<div class="items">${shipChecks(x.checks)}</div></div>`) })}</div>`],
+        { onRow: x => openDrawer("Ship check", `<div class="readable"><p>${st(x.pass ? "pass" : "fail")}</p>${x.note ? `<p class="muted">${txt(x.note)}</p>` : ""}<div class="items">${shipChecks(x.checks)}</div></div>`, { title: `Ship check · ${x.run || ""}`, md: shipOne(x) }) })}</div>`],
       ...(s.sonar ? [["sonar", "SonarQube", s.sonar.mine || null, () => sonarTab(s.sonar)]] : []),
       ["stopped", "Stopped actions", r.blocked.length, () => `<p class="muted">Actions an agent tried that break a rule, so LFG stopped them. Nothing here needs you; it shows the guard working.</p><div class="box">${table(r.blocked, [{ k: "why", label: "What was stopped", html: x => esc(x.why || x.tool) }, { k: "rule", label: "Rule", html: x => `rule ${esc(x.rule)}` }, { k: "ts", label: "When", html: x => `<span class="nowrap">${ago(x.ts)}</span>` }])}</div>`],
     ])}</div>`;
@@ -2167,9 +2584,6 @@ PAGES.docs = async arg => {
   const mine = all(d.root).length + d.branches.reduce((n, b) => n + all(b).length, 0);
   const grp = (t, extra) => `<div class="grp"><span>${t}</span>${extra || ""}</div>`;
   const nav = `${grp("Getting started")}${(d.intro || []).map(x => link(x, "docs")).join("")}
-    ${(d.views || []).length || (d.code || []).length ? grp("Code wiki", '<span class="tag" title="Generated by graphify from the code">graphify</span>') : ""}
-    ${(d.views || []).map(x => link(x, x.path === "callflow" ? "runs" : "code")).join("")}
-    ${(d.code || []).map(x => link(x, "docs")).join("")}
     ${grp("Your docs")}${mine ? d.root.items.map(x => link(x)).join("") + d.root.folders.map(f => folder(f.name, f.items)).join("") : '<p class="meta small pad">None yet. Write one with <b>New doc</b>.</p>'}
     ${d.branches.length ? grp("Branches") + d.branches.map(b => folder(b.name, all(b), b.state ? `<span class="tag${b.state === "current" ? " blue" : ""}">${STATE[b.state]}</span>` : "", b.name === state.branch || b.state === "current")).join("") : ""}`;
   let body;
@@ -2179,9 +2593,11 @@ PAGES.docs = async arg => {
     body = v.src ? `<iframe class="viewer tall" src="${esc(v.src)}" title="${esc(path)}" referrerpolicy="no-referrer"></iframe>` : empty("Not built yet", fmtWhy(v.message || ""));
   } else if (src && path) {
     const doc = await api("doc", { src, path });
-    body = doc.text === "not found" ? empty("Document not found", "") : `${src === "repo" ? `<div class="doc-bar"><span class="tag">${path.startsWith("branches/") ? "Branch doc" : "Project doc"}</span><span class="grow"></span><a class="btn small" href="#docs/edit/${encodeURIComponent(path)}">Edit</a></div>` : src === "gwiki" ? '<div class="doc-bar"><span class="tag">graphify</span><span class="muted small">Written from the code graph; it updates when the code map does.</span></div>' : ""}<div class="md">${md(doc.text, true)}</div>`;
+    const text = frontMatter(doc.text).body, h1 = /^#\s+(.+)$/m.exec(text);
+    const xp = exportBtn(() => ({ title: h1 ? h1[1].trim() : path.split("/").pop().replace(/\.md$/, ""), md: h1 ? text.replace(h1[0], "").trim() : text }));
+    body = doc.text === "not found" ? empty("Document not found", "") : `${src === "repo" ? `<div class="doc-bar"><span class="tag">${path.startsWith("branches/") ? "Branch doc" : "Project doc"}</span><span class="grow"></span>${xp}<a class="btn small" href="#docs/edit/${encodeURIComponent(path)}">Edit</a></div>` : src === "gwiki" ? `<div class="doc-bar"><span class="tag">graphify</span><span class="muted small grow">Written from the code graph; it updates when the code map does.</span>${xp}</div>` : `<div class="doc-bar"><span class="grow"></span>${xp}</div>`}<div class="md">${md(doc.text, true)}</div>`;
   } else body = empty("No docs yet", "Write one with New doc.");
-  return `${head("Docs", "Start here, explore the code wiki graphify builds from your code, and keep your own docs in Markdown.")}
+  return `${head("Docs", "Your docs in Markdown: a project wiki, decisions, guides and branch docs. LFG keeps them local and your agents read them.")}
     <div class="docs"><div class="box doc-nav"><div class="doc-tools"><input type="search" id="doc-filter" placeholder="Search docs…"><a class="btn primary small" href="#docs/new">New doc</a></div>${nav}</div>
     <div class="box" id="doc-body" data-src="${esc(src || "")}" data-path="${esc(path || "")}">${body}</div></div>`;
 };
@@ -2243,25 +2659,39 @@ PAGES.knowledge = async () => {
     KN.push(() => detail(r));
     return fn(r).replace(/^<li>/, `<li class="click" data-kn="${KN.length - 1}" tabindex="0">`);
   }).join("")}</ul></div>` : empty("Nothing saved yet", "Tell Claude Code what to remember, or use <code>/lfg:note</code>.");
-  const sheet = (title, tags, body) => [title, `<div class="readable"><p>${tags}</p>${body}</div>`];
+  const sheet = (title, tags, body, m) => [title, `<div class="readable"><p>${tags}</p>${body}</div>`, m != null ? { title, md: m } : undefined];
+  const mdParts = (...ps) => ps.filter(([, v]) => v).map(([l, v]) => `## ${l}\n\n${v}`).join("\n\n");
+  const when = v => v ? new Date(v).toLocaleDateString() : "";
+  const noteMd = r => [r.content || "_No text was saved with this note._", r.tags && String(r.tags) !== "[]" ? `_Tags: ${String(r.tags).replace(/[[\]']/g, "")}_` : ""].filter(Boolean).join("\n\n");
+  const decMd = r => [`**Status:** ${r.status || "?"}${r.createdAt ? ` · ${when(r.createdAt)}` : ""}`, mdParts(["Why it came up", r.context], ["What was decided", r.decision], ["What follows from it", r.consequences])].join("\n\n");
+  const ruleMd = r => [`**${r.kind}**${r.s ? ` · ${r.s}` : ""}`, mdParts(["Why", r.why], ["Do this instead", r.alt], ["Checked by", r.guard], ["Where it comes from", r.spec])].filter(Boolean).join("\n\n");
+  const gapMd = r => [`**State:** ${r.state || "?"}`, mdParts(["What happens today", r.currentBehavior], ["What it should do", r.targetBehavior])].join("\n\n");
   const rules = K.principles.map(p => ({ text: p.statement, why: p.rationale, s: p.status, kind: p.polarity === "forbids" ? "Never" : "Always", alt: p.correctAlternative, spec: p.specRef }))
     .concat(K.invariants.map(i => ({ text: i.statement, s: unheld.has(i.slug) ? "unheld" : i.status, kind: "Must stay true", guard: i.guardRef, spec: i.specRef })));
   const note = r => sheet(r.name || words(r.slug), `${r.kind ? `<span class="tag">${esc(words(r.kind))}</span>` : ""} ${r.when ? `<span class="muted small">${ago(r.when)}</span>` : ""}`,
-    `${r.content ? `<div class="md">${md(String(r.content))}</div>` : '<p class="muted">No text was saved with this note.</p>'}${r.tags && String(r.tags) !== "[]" ? `<p class="muted small">Tags: ${esc(String(r.tags).replace(/[[\]']/g, ""))}</p>` : ""}`);
-  const dec = r => sheet(r.title, `${st(r.status)} <span class="muted small">${ago(r.createdAt)}</span>`, `${part("Why it came up", r.context)}${part("What was decided", r.decision)}${part("What follows from it", r.consequences)}`);
-  const lrn = r => sheet(r.title, `${r.learningKind ? `<span class="tag">${esc(words(r.learningKind))}</span>` : ""} <span class="muted small">${ago(r.createdAt)}</span>`, r.body ? `<div class="md">${md(String(r.body))}</div>` : '<p class="muted">No text was saved with this lesson.</p>');
-  const rule = r => sheet(r.text, `<span class="tag">${esc(r.kind)}</span> ${st(r.s)}`, `${part("Why", r.why)}${part("Do this instead", r.alt)}${part("Checked by", r.guard)}${part("Where it comes from", r.spec)}`);
-  const gap = r => sheet(r.title, `${st(r.state)}${r.updatedAt ? ` <span class="muted small">${ago(r.updatedAt)}</span>` : ""}`, `${part("What happens today", r.currentBehavior)}${part("What it should do", r.targetBehavior)}`);
+    `${r.content ? `<div class="md">${md(String(r.content))}</div>` : '<p class="muted">No text was saved with this note.</p>'}${r.tags && String(r.tags) !== "[]" ? `<p class="muted small">Tags: ${esc(String(r.tags).replace(/[[\]']/g, ""))}</p>` : ""}`, noteMd(r));
+  const dec = r => sheet(r.title, `${st(r.status)} <span class="muted small">${ago(r.createdAt)}</span>`, `${part("Why it came up", r.context)}${part("What was decided", r.decision)}${part("What follows from it", r.consequences)}`, decMd(r));
+  const lrn = r => sheet(r.title, `${r.learningKind ? `<span class="tag">${esc(words(r.learningKind))}</span>` : ""} <span class="muted small">${ago(r.createdAt)}</span>`, r.body ? `<div class="md">${md(String(r.body))}</div>` : '<p class="muted">No text was saved with this lesson.</p>', [r.learningKind ? `**${words(r.learningKind)}**` : "", r.body || ""].filter(Boolean).join("\n\n"));
+  const rule = r => sheet(r.text, `<span class="tag">${esc(r.kind)}</span> ${st(r.s)}`, `${part("Why", r.why)}${part("Do this instead", r.alt)}${part("Checked by", r.guard)}${part("Where it comes from", r.spec)}`, ruleMd(r));
+  const gap = r => sheet(r.title, `${st(r.state)}${r.updatedAt ? ` <span class="muted small">${ago(r.updatedAt)}</span>` : ""}`, `${part("What happens today", r.currentBehavior)}${part("What it should do", r.targetBehavior)}`, gapMd(r));
   const missing = [k, b].filter(x => x.available === false).map(x => `<div class="callout warn">${fmtWhy(x.why)}</div>`).join("");
   const KIND = { note: ["Note", ""], decision: ["Decision", "blue"], lesson: ["Lesson", "ok"], rule: ["Rule", "warn"] };
   const mineRow = r => `<li><span class="tag ${KIND[r.kind] ? KIND[r.kind][1] : ""}">${esc((KIND[r.kind] || ["Note"])[0])}</span><div class="grow"><div class="title">${esc(r.title)}</div><div class="meta clamp">${esc(r.text.replace(/^# .*\n+(> .*\n+)?/, "").replace(/[*_`#>]|^\s*[-+] (\[[ x]\] )?/gm, "").slice(0, 240))}</div></div><span class="muted small nowrap">${esc(r.date)}</span></li>`;
-  const mine = r => sheet(r.title, `<span class="tag ${KIND[r.kind] ? KIND[r.kind][1] : ""}">${esc((KIND[r.kind] || ["Note"])[0])}</span> <span class="muted small">${esc(r.date)} · ${esc(r.file)}</span>`, `<div class="md">${md(r.text.replace(/^# .*\n+(> .*\n+)?/, ""))}</div>`);
+  const mine = r => sheet(r.title, `<span class="tag ${KIND[r.kind] ? KIND[r.kind][1] : ""}">${esc((KIND[r.kind] || ["Note"])[0])}</span> <span class="muted small">${esc(r.date)} · ${esc(r.file)}</span>`, `<div class="md">${md(r.text.replace(/^# .*\n+(> .*\n+)?/, ""))}</div>`, r.text.replace(/^# .*\n+/, ""));
   const addForm = `<details class="kn-add box pad"><summary><b>Add knowledge</b><span class="muted small">Paste Markdown: a decision, a lesson, a rule or a note. Claude reads it in this project.</span></summary>
     <div class="kn-form"><input type="text" id="kn-title" placeholder="Title, e.g. Money is integer cents" maxlength="140">
       <div class="seg" id="kn-kind">${Object.entries(KIND).map(([k2, [t]], n) => `<button class="pill${n ? "" : " on"}" data-k="${k2}">${t}</button>`).join("")}</div>
       <textarea class="editor" id="kn-text" placeholder="Paste or write Markdown…"></textarea>
       <div class="set-actions"><button class="btn primary" id="kn-save">Save to knowledge</button><span class="save-msg" id="kn-msg"></span><span class="grow"></span><span class="muted small">Saved in <code>${esc((loc && loc.dir) || "")}</code></span></div></div></details>`;
-  return `${head("Knowledge", "What LFG remembers between sessions: decisions and lessons about this project, and your own preferences. Agents read these before they work.")}
+  const allKnow = () => {
+    const sec = (t, xs, title, body) => xs.length ? `## ${t}\n\n${xs.map(r => `### ${title(r)}\n\n${demote(body(r), 2)}`).join("\n\n")}` : "";
+    return { title: `Knowledge · ${repoName()}`, md: [
+      sec("Decisions", K.decisions, r => r.title, decMd), sec("Lessons learned", K.learnings, r => r.title, r => r.body || ""),
+      sec("Code rules", rules, r => r.text, ruleMd), sec("Known gaps", K.gaps, r => r.title, gapMd),
+      sec("Your preferences", B.preferences, r => r.name || words(r.slug), noteMd), sec("Your notes", B.notes, r => r.name || words(r.slug), noteMd),
+      sec("Added by you", L, r => r.title, r => r.text.replace(/^# .*\n+/, ""))].filter(Boolean).join("\n\n") || "_Nothing saved yet._" };
+  };
+  return `<div class="page-x">${exportBtn(allKnow)}</div>${head("Knowledge", "What LFG remembers between sessions: decisions and lessons about this project, and your own preferences. Agents read these before they work.")}
     ${addForm}
     ${missing}
     ${tabs("know", [
@@ -2277,7 +2707,7 @@ PAGES.knowledge = async () => {
 };
 
 /* Usage: range and measure in one row above everything they scope; each chart says what it counts. */
-const UR = { days: 30, by: "day", measure: "usd" };
+const UR = { days: 30, by: "day", measure: "usd" };  // by-day only: the curve reads well at 90 days
 function weekOf(day) { const d = new Date(day + "T00:00"); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.toISOString().slice(0, 10); }
 function bucket(rows, by, sum) {
   if (by === "day") return rows.map(r => ({ ...r, key: r.day, label: r.day, short: r.day.slice(5) }));
@@ -2299,9 +2729,23 @@ const initials = name => (String(name || "?").replace(/[-_.\d]+/g, " ").trim().s
 const RV_TAG = { new: ["Not started", ""], working: ["AI working", "on"], ready: ["Ready for you", "ok"], posted: ["Posted", "ok"], closed: ["Closed", ""] };
 const rvTag = rv => { const [t, tone] = RV_TAG[(rv || {}).status] || [(rv || {}).status || "", ""]; return `${tagHtml(t, tone)}${rv && rv.new_commits ? tagHtml("New commits", "warn") : ""}`; };
 /* one pull request row: who, which branch into which, size, and where it stands */
+/* People on pull requests: a tag with their initials and @login (you're "You"), and on your own PRs each reviewer
+   with where they stand: approved, changes requested, commented, or asked and not yet reviewed. */
+function userTag(login, extra) {
+  if (!login) return '<span class="who-tag"><b>someone</b></span>';
+  const me = state.ghLogin && login === state.ghLogin;
+  return `<span class="who-tag${me ? " me" : ""}" title="@${esc(login)}">${avatar(login, "av xs")}<b>${me ? "You" : "@" + esc(login)}</b>${extra || ""}</span>`;
+}
+const REVIEW_SAY = { APPROVED: ["Approved", "ok", "✓"], CHANGES_REQUESTED: ["Changes requested", "bad", "!"], COMMENTED: ["Commented", "", "…"], DISMISSED: ["Dismissed", "", "–"] };
+function reviewerTag(r) {
+  const [say, tone, mark] = r.requested && (!r.state || r.state === "COMMENTED") ? ["Asked, not reviewed yet", "warn", "?"] : REVIEW_SAY[r.state] || ["Asked", "warn", "?"];
+  if (r.team) return `<span class="who-tag ${tone}" title="Team ${esc(r.team)}: ${esc(say)}"><b>${esc(r.team)}</b><i>${mark}</i></span>`;
+  return `<span class="who-tag ${tone}" title="@${esc(r.login)}: ${esc(say)}${r.requested && r.state ? ` (reviewed: ${esc(words(r.state).toLowerCase())}, asked again)` : ""}">${avatar(r.login, "av xs")}<b>@${esc(r.login)}</b><i>${mark}</i></span>`;
+}
 function prRow(p, href, who, side) {
   const size = p.changedFiles ? `${plural(p.changedFiles, "file")} <span class="add">+${n(p.additions || 0)}</span> <span class="del">−${n(p.deletions || 0)}</span>` : "";
-  return `<a class="rv-row" href="${href}"><span class="av" title="${esc(p.author || "")}">${esc(initials(p.author))}</span><span class="grow"><span class="rv-row-t">${esc(p.title || "#" + p.number)} <span class="muted">#${p.number}</span></span>
+  const av = String(who || "").includes("who-tag") ? "" : `<span class="av" title="${esc(p.author || "")}">${esc(initials(p.author))}</span>`;  // a person tag already says who
+  return `<a class="rv-row" href="${href}">${av}<span class="grow"><span class="rv-row-t">${esc(p.title || "#" + p.number)} <span class="muted">#${p.number}</span></span>
     <span class="rv-row-m">${who ? `${who} · ` : ""}${p.stack ? `<span class="tg stk" title="Stacked pull request: ${p.stack.pos} of ${p.stack.size} from the bottom">${icon("stack")}Stack ${p.stack.pos}/${p.stack.size}</span> ` : ""}<span class="brtag" title="${esc(p.headRefName || "")}">${esc(p.headRefName || "?")}</span><span class="arrow">→</span><span class="brtag">${esc(p.baseRefName || "?")}</span>${size ? ` · ${size}` : ""}${p.updatedAt ? ` · ${ago(p.updatedAt)}` : ""}</span></span>${side}</a>`;
 }
 const pill = (t, tone) => `<span class="st"><span class="dot ${tone}"></span>${esc(t)}</span>`;
@@ -2330,15 +2774,29 @@ PAGES.review = async arg => {
     state.prFresh = false;
     const top = `<div class="rv-top"><span class="muted small">${d.fetched_at ? `checked ${ago(d.fetched_at)}` : ""}</span><button class="btn small" data-rv-refresh>Refresh</button></div>`;
     if (d.available === false) return `${head("Reviews")}${top}${unavailable(d, "Couldn't read your review requests")}`;
-    const rows = d.prs.map(p => prRow(p, `#review/${p.number}`, `${esc(p.author || "?")}${p.requested === false ? " · no longer asks you" : ""}`,
-      `<span class="rv-side">${rvTag(p.review)}${p.review && p.review.worktree_name ? `<span class="brtag">${icon("folder")}${esc(p.review.worktree_name)}</span>` : ""}</span>`)).join("");
+    const bl = (d.backlog || []).map(x => x.number), inBl = new Set(bl), byN = Object.fromEntries(d.prs.map(p => [p.number, p]));
+    const waitSide = p => `<span class="rv-side">${inBl.has(p.number) ? `<span class="tag on" title="In your review backlog, #${bl.indexOf(p.number) + 1}">${icon("stack")}Backlog ${bl.indexOf(p.number) + 1}</span>` : ""}${rvTag(p.review)}${p.review && p.review.worktree_name ? `<span class="brtag">${icon("folder")}${esc(p.review.worktree_name)}</span>` : ""}</span>`;
+    const waitWho = p => `${userTag(p.author)}${p.requested === false ? ` <span class="muted">· no longer asks you</span>` : ""}`;
+    const waitRow = p => `<div class="rv-pick" data-pr="${p.number}"><label class="rv-check" title="Select"><input type="checkbox" data-bl-pick="${p.number}"></label>${prRow(p, `#review/${p.number}`, waitWho(p), waitSide(p))}</div>`;
+    const queued = bl.filter(k => byN[k]), rest = d.prs.filter(p => !inBl.has(p.number));  // a PR in your backlog shows only there
+    const waiting = d.prs.length ? `<div class="rv-bulk" data-bl-bar><label class="rv-check"><input type="checkbox" data-bl-all aria-label="Select all not in your backlog"${rest.length ? "" : " disabled"}></label><span class="muted small" data-bl-count>${rest.length ? "Select pull requests to add them to your backlog" : "Everything waiting on you is in your backlog"}</span><span class="grow"></span><button class="btn small primary" data-bl-add disabled>${icon("plus")}Add to backlog</button></div>
+      ${rest.length ? `<div class="box rv-list">${rest.map(waitRow).join("")}</div>` : `<p class="muted small">All ${plural(queued.length, "pull request")} waiting on you ${queued.length === 1 ? "is" : "are"} in your backlog.</p>`}`
+      : empty("Nothing waiting on you", "No open pull request in this repo asks for your review.");
+    const blRow = (k, i) => { const p = byN[k];
+      const moves = `<span class="rv-bl-a"><button class="icon-btn" data-bl-up="${k}" title="Move up" aria-label="Move up"${i ? "" : " disabled"}>↑</button><button class="icon-btn" data-bl-down="${k}" title="Move down" aria-label="Move down"${i < bl.length - 1 ? "" : " disabled"}>↓</button><button class="icon-btn" data-bl-rm="${k}" title="Take off the backlog" aria-label="Take off the backlog">×</button></span>`;
+      return `<div class="rv-pick rv-bl" data-pr="${k}"><span class="rv-bl-n">${i + 1}</span>${p ? prRow(p, `#review/${k}`, waitWho(p), waitSide(p)) : `<a class="rv-row" href="#review/${k}"><span class="grow"><span class="rv-row-t">#${k}</span><span class="rv-row-m">No longer waiting on you (merged, closed or not asking you any more)</span></span></a>`}${moves}</div>`; };
+    const backlogTab = bl.length ? `<div class="rv-bulk"><span class="muted small">Your order to review them in. Kept on this computer.</span><span class="grow"></span>${byN[bl[0]] ? `<a class="btn small primary" href="#review/${bl[0]}">Review next: #${bl[0]}</a>` : ""}</div><div class="box rv-list">${bl.map(blRow).join("")}</div>`
+      : empty("Your backlog is empty", "On Waiting on me, tick the pull requests you'll review and press Add to backlog. They line up here in the order you want.");
     const DEC = { APPROVED: ["Approved", "ok"], CHANGES_REQUESTED: ["Changes requested", "warn"], REVIEW_REQUIRED: ["Review required", ""] };
-    const yours = y.available === false ? unavailable(y, "Couldn't read your pull requests") : y.prs.length ? `<div class="box rv-list">${y.prs.map(p => prRow(p, `#review/yours/${p.number}`,
-      p.reviewDecision ? tagHtml(...(DEC[p.reviewDecision] || [words(p.reviewDecision), ""])) : "",
-      `<span class="rv-side">${p.review && p.review.status === "working" ? tagHtml("AI reading", "on") : p.review && p.review.status !== "new" ? `${p.worth_open ? tagHtml(`${p.worth_open} worth fixing`, "bad") : tagHtml("Nothing to fix", "ok")}${p.low_open ? tagHtml(`${p.low_open} low`, "") : ""}${p.decided ? tagHtml(`${p.decided} ready to send`, "on") : ""}` : tagHtml("Not read yet", "")}</span>`)).join("")}</div>` : empty("No open pull requests", "You have no open pull request in this repo.");
+    const people = p => (p.reviewers || []).filter(r => !r.bot).map(reviewerTag).join("") || '<span class="muted">no reviewers yet</span>';
+    const yours = y.available === false ? unavailable(y, "Couldn't read your pull requests") : y.prs.length ? `<div class="box rv-list">${y.prs.map(p => `<div class="rv-pick" data-pr="${p.number}">${prRow(p, `#review/yours/${p.number}`,
+      `${p.reviewDecision ? tagHtml(...(DEC[p.reviewDecision] || [words(p.reviewDecision), ""])) + " " : ""}${people(p)}`,
+      `<span class="rv-side">${p.review && p.review.status === "working" ? tagHtml("AI reading", "on") : p.review && p.review.status !== "new" ? `${p.worth_open ? tagHtml(`${p.worth_open} worth fixing`, "bad") : tagHtml("Nothing to fix", "ok")}${p.low_open ? tagHtml(`${p.low_open} low`, "") : ""}${p.decided ? tagHtml(`${p.decided} ready to send`, "on") : ""}` : tagHtml("Not read yet", "")}</span>`)}<span class="rv-bl-a"><button class="btn small" data-rq="${p.number}"${(p.reviewers || []).some(r => !r.bot) ? "" : " disabled title=\"Nobody to ask yet: add reviewers on GitHub\""}>Request review</button></span></div>`).join("")}</div>` : empty("No open pull requests", "You have no open pull request in this repo.");
+    state.rvMine = y.prs || [];
+    if (!state.ghLogin && (y.prs || [])[0]) state.ghLogin = y.prs[0].author;  // your own PRs are yours
     const closedList = (d.closed || []).length ? `<details class="rv-closed"><summary class="muted small">Closed · ${d.closed.length} <span class="muted">(merged or closed on GitHub)</span></summary><div class="box rv-list">${d.closed.map(c => `<a class="rv-row" href="#review/${c.mine ? "yours/" : ""}${c.number}"><span class="grow"><span class="rv-row-t">${esc(c.title || "#" + c.number)} <span class="muted">#${c.number}</span></span><span class="rv-row-m">${c.mine ? "your pull request" : esc(c.author || "?")}${c.ended_at ? ` · ${ago(c.ended_at)}` : ""}${c.worktree ? ` · <span class="brtag">${icon("folder")}${esc(c.worktree)}</span>` : ""}</span></span><span class="rv-side">${prEnd(c.state)}</span></a>`).join("")}</div></details>` : "";
     return `${head("Reviews", `Pull requests in ${esc(repoName())}. Each one is read in its own worktree, so your checkout stays as it is, and nothing goes to GitHub until you post.`)}${top}
-      ${tabs("rvl", [["waiting", "Waiting on me", d.prs.length, () => d.prs.length ? `<div class="box rv-list">${rows}</div>` : empty("Nothing waiting on you", "No open pull request in this repo asks for your review.")],
+      ${tabs("rvl", [["waiting", "Waiting on me", rest.length, () => waiting], ["backlog", "Backlog", bl.length || null, () => backlogTab],
         ["yours", "My PRs", y.available === false ? null : y.prs.length, () => yours]])}${closedList}`;
   }
   const d = await api("pr", { n });
@@ -2347,24 +2805,27 @@ PAGES.review = async arg => {
   const p = d.pr || {}, rv = d.review || {}, dr = d.draft || {}, working = rv.status === "working";
   crumbs("review", `#${n}`);
   const header = rvHeader(d, n, p, rv, `@${esc(p.author || "?")} · ${esc(p.baseRefName || "")} ← ${esc(p.headRefName || "")}`,
-    `${rv.new_commits ? `<button class="btn small" data-rv-update${working || !unlocked ? " disabled" : ""}>Pull new commits</button>` : ""}${rv.status === "new" || rv.pr_state ? "" : `<button class="btn small" data-rv-rerun${working || !unlocked ? " disabled" : ""}${working ? ' title="The AI is still working"' : ""}>Re-run review</button>`}`, "data-rv-refresh");
+    `${exportBtn(() => reviewMd(d))}${rv.new_commits ? `<button class="btn small" data-rv-update${working || !unlocked ? " disabled" : ""}>Pull new commits</button>` : ""}${rv.status === "new" || rv.pr_state ? "" : `<button class="btn small" data-rv-rerun${working || !unlocked ? " disabled" : ""}${working ? ' title="The AI is still working"' : ""}>Re-run review</button><button class="btn small" data-rv-fresh${working || !unlocked ? " disabled" : ""}${working ? ' title="The AI is still working"' : ' title="Clear this review and its fix runs, and start over"'}>Start fresh</button>`}`, "data-rv-refresh");
   if (rv.status === "new") return `${header}${stackCard(d.stack)}${rvStart("Start review", "data-rv-start", unlocked, "An AI reviewer reads it in its own worktree with LFG's code review skill, the code graphs and the brains. You talk it through and post when you're happy.")}`;
   const dis = working || rv.status === "posted" || rv.pr_state || !unlocked ? " disabled" : "";
   const ratings = dr.ratings || [], comments = dr.comments || [], questions = dr.questions || [];
   const ai = ratings.map(r => r.ai).filter(Boolean);
   const score = r => `<div class="rv-score" title="${esc(r.why || "")}"><span class="grow">${esc(r.area)}</span>${r.ai ? `<span class="muted small">AI ${r.ai}</span>` : ""}<span class="pills" data-area="${esc(r.area)}">${[1, 2, 3, 4, 5].map(v => `<button class="pill${r.mine === v ? " on" : ""}" data-v="${v}"${dis}>${v}</button>`).join("")}</span></div>`;
-  const comment = c => `<div class="rv-c" data-c="${esc(c.id)}" data-path="${esc(c.path || "")}" data-line="${c.line || ""}" data-sev="${esc(c.severity || "")}" data-src="${esc(c.source || "")}"><input type="checkbox" aria-label="Include this comment"${c.include !== false ? " checked" : ""}${dis}><div class="grow"><div class="rv-c-m"><span title="${esc(c.path || "")}">${esc((c.path || "general").split("/").pop())}${c.line ? ":" + c.line : ""}</span> · <select class="rv-sev" aria-label="Severity, posted as the comment's first line"${dis}>${[["", "No label"], ["blocker", "Blocker"], ["major", "Major"], ["minor", "Minor"], ["nit", "Nitpick"]].map(([v, l]) => `<option value="${v}"${sevKey(c.severity) === v ? " selected" : ""}>${l}</option>`).join("")}</select> · ${c.inline ? "on the line" : "in the summary"}</div><textarea class="inline-edit" rows="1"${dis}>${esc(c.body || "")}</textarea></div><button class="icon-btn" data-rv-drop title="Remove" aria-label="Remove"${dis}>&times;</button></div>`;
-  const question = q => `<div class="rv-q" data-q="${esc(q.id)}"><div>${txt(q.ask)}${q.why ? `<div class="meta">${txt(q.why)}</div>` : ""}</div><textarea class="inline-edit" rows="1" placeholder="Your answer"${dis}>${esc(q.answer || "")}</textarea><a href="#" class="small" data-rv-discuss="${esc(q.id)}">Discuss</a></div>`;
+  const where = c => `${esc((c.path || "general").split("/").pop())}${c.line ? `:${c.start_line && c.start_line !== c.line ? `${c.start_line}–` : ""}${c.line}${c.side === "LEFT" ? " (old)" : ""}` : ""}`;
+  const marks = c => `${c.origin === "you" ? tagHtml("Yours", "on") : ""}${c.dropped ? tagHtml("Dropped", "") : c.changed_by ? `<span class="tag warn" title="${esc(c.note || "")}">Updated${/^Q\d+/.test(c.changed_by) ? ` after ${esc(c.changed_by)}` : " by the AI"}</span>` : ""}`;
+  const comment = c => `<div class="rv-c${c.dropped ? " dropped" : ""}" data-c="${esc(c.id)}" data-path="${esc(c.path || "")}" data-line="${c.line || ""}" data-sev="${esc(c.severity || "")}" data-src="${esc(c.source || "")}"><input type="checkbox" aria-label="Include this comment"${c.include !== false ? " checked" : ""}${dis}><div class="grow"><div class="rv-c-m">${marks(c)}<span title="${esc(c.path || "")}">${where(c)}</span> · <select class="rv-sev" aria-label="Severity, posted as the comment's first line"${dis}>${[["", "No label"], ["blocker", "Blocker"], ["major", "Major"], ["minor", "Minor"], ["nit", "Nitpick"]].map(([v, l]) => `<option value="${v}"${sevKey(c.severity) === v ? " selected" : ""}>${l}</option>`).join("")}</select> · ${c.inline ? (c.start_line && c.start_line !== c.line ? "on the lines" : "on the line") : "in the summary"}</div>${c.dropped || c.note ? `<div class="rv-c-note">${c.dropped ? `Left out: ${txt(c.dropped)}` : txt(c.note)}</div>` : ""}<textarea class="inline-edit" rows="1"${dis}>${esc(c.body || "")}</textarea></div><button class="icon-btn" data-rv-drop title="Remove" aria-label="Remove"${dis}>&times;</button></div>`;
   const more = (items, keep, fn, what) => items.slice(0, keep).map(fn).join("") + (items.length > keep ? `<div class="rv-more" hidden>${items.slice(keep).map(fn).join("")}</div><a href="#" class="rv-more-link small" data-more>+${items.length - keep} more ${what}</a>` : "");
   const kept = comments.filter(c => c.include !== false).length;
+  const live = comments.filter(c => !c.dropped), dropped = comments.filter(c => c.dropped);
   const main = `<div class="rv-main">${rvEnded(rv, unlocked)}${stackCard(d.stack)}
     ${working ? `<p class="rv-note" data-rv-working><span class="spin"></span>The AI is ${rv.job === "review" ? "reviewing the pull request" : "answering"} · started ${ago(d.working_since)}</p>` : ""}
     ${!working && ((d.chat || []).slice(-1)[0] || {}).error ? `<p class="rv-note bad">The last AI run failed (details on the right).<button class="btn small" data-rv-start${unlocked ? "" : " disabled"}>Try again</button></p>` : ""}
     ${rv.posted ? `<p class="rv-note ok">Posted ${ago(rv.posted.at)} as ${esc((EVENT_SAY[rv.posted.event] || rv.posted.event).toLowerCase())}${rv.posted.url ? ` · <a href="${esc(rv.posted.url)}" target="_blank" rel="noopener noreferrer">see it on GitHub</a>` : ""}</p>` : ""}
     <div class="rv-card"><div class="rv-card-h">Summary for the author${dr.ai_verdict ? `<span class="muted small">AI's call: ${esc(dr.ai_verdict)}</span>` : ""}</div><textarea id="rv-summary" class="inline-edit" rows="2" placeholder="What you'll tell the author"${dis}>${esc(dr.summary || "")}</textarea></div>
     ${ratings.length ? `<div class="rv-card"><div class="rv-card-h">Your scores${ai.length ? `<span class="muted small">AI suggests ${Math.min(...ai)}–${Math.max(...ai)}</span>` : ""}</div>${more(ratings, 2, score, "areas")}</div>` : ""}
-    <div class="rv-card"><div class="rv-card-h">Comments<span class="muted small">${kept} to post</span></div>${comments.length ? more(comments, 3, comment, "comments") : '<p class="muted small">No comments yet.</p>'}</div>
-    ${questions.length ? `<details class="rv-card"><summary class="rv-card-h">${questions.length} ${questions.length === 1 ? "question" : "questions"} to settle</summary>${questions.map(question).join("")}</details>` : ""}
+    <div class="rv-card"><div class="rv-card-h">Comments<span class="muted small">${kept} to post · add your own from the <a href="#review/${n}/diff">Diff</a></span></div>${live.length ? more(live, 3, comment, "comments") : '<p class="muted small">No comments yet.</p>'}
+      ${dropped.length ? `<details class="rv-dropped"><summary class="muted small">${plural(dropped.length, "comment")} left out after questions were settled</summary>${dropped.map(comment).join("")}</details>` : ""}</div>
+    ${questions.length ? rvQuestions(questions, d, rv, dis, comments) : ""}
     ${(dr.context || []).length ? `<details class="rv-card"><summary class="rv-card-h">What the brains added<span class="muted small">${dr.context.length}</span></summary><ul class="small">${dr.context.map(x => `<li>${txt(x)}</li>`).join("")}</ul></details>` : ""}
     ${rv.posted ? `<div class="rv-bar"><span class="grow"></span><button class="btn small" data-rv-close${!unlocked || working ? " disabled" : ""}>Done: remove the worktree</button></div>`
       : `<div class="rv-bar"><input type="hidden" id="rv-event" value="${esc(dr.event || "COMMENT")}"><span class="seg">${Object.entries(EVENT_SAY).map(([k, v]) => `<button class="pill wide${(dr.event || "COMMENT") === k ? " on" : ""}" data-ev="${k}"${dis}>${v}</button>`).join("")}</span><label class="small muted"><input type="checkbox" id="rv-rates"${dr.include_ratings !== false ? " checked" : ""}${dis}> scores</label><span class="grow"></span><span class="muted small" id="rv-saved"></span><button class="btn primary" data-rv-preview${dis}>Post review</button></div>`}
@@ -2379,40 +2840,219 @@ function rvEnded(rv, unlocked) {
   return `<div class="rv-note rv-ended">${prEnd(rv.pr_state)}<span class="grow">This pull request was ${rv.pr_state === "MERGED" ? "merged" : "closed"} on GitHub${rv.ended_at ? ` ${ago(rv.ended_at)}` : ""}, so this review is closed. You can still read it${rv.worktree_name ? " and its diff" : ""}.</span>${rv.worktree_name ? `<button class="btn small" data-rv-close${unlocked ? "" : " disabled"}>Remove the worktree</button>` : ""}</div>`;
 }
 const sevKey = v => { const k = String(v || "").toLowerCase(); return k === "nitpick" ? "nit" : k === "critical" ? "blocker" : ["blocker", "major", "minor", "nit"].includes(k) ? k : ""; };
+/* A review, as a document to share: what you'll tell the author, the scores, every comment and where it goes, and each
+   question with how it was settled and its discussion */
+const aiText = t => String(t || "").replace(/^\s*\*\*LFG:\*\*[^\n]*\n+/, "");
+function reviewMd(d) {
+  const p = d.pr || {}, dr = d.draft || {}, n = d.number, chat = rvThreads(d.chat);
+  const where = c => c.path ? `\`${c.path}${c.line ? `:${c.start_line && c.start_line !== c.line ? `${c.start_line}-` : ""}${c.line}` : ""}\`${c.side === "LEFT" ? " (old side)" : ""}` : "General";
+  const cmt = c => [`### ${where(c)}${c.severity ? ` · ${sevWord(SEV_SAY[sevKey(c.severity)] || c.severity)}` : ""}${c.origin === "you" ? " · yours" : ""}`,
+    c.changed_by && !c.dropped ? `_Updated ${/^Q\d+/.test(c.changed_by) ? `after ${c.changed_by}` : "by the AI"}${c.note ? `: ${c.note}` : ""}_` : "", c.dropped ? `_Left out: ${c.dropped}_` : "", c.body].filter(Boolean).join("\n\n");
+  const say = m => `**${m.role === "me" ? "You" : "LFG (AI)"}**${m.ts ? ` · ${new Date(m.ts).toLocaleString()}` : ""}\n\n${demote(m.role === "me" ? m.text : aiText(m.text), 3)}`;
+  const ratings = (dr.ratings || []).filter(r => r.ai || r.mine);
+  const comments = dr.comments || [], live = comments.filter(c => !c.dropped && c.include !== false), out = comments.filter(c => c.dropped || c.include === false);
+  return { title: `Review of #${n}: ${p.title || "pull request"}`, md: [
+    [p.url ? `**Pull request:** ${p.url}` : "", p.author ? `**Author:** @${p.author}` : "", p.baseRefName ? `**Branch:** ${p.headRefName} → ${p.baseRefName}` : "",
+      dr.ai_verdict ? `**AI's call:** ${dr.ai_verdict}` : "", `**Posts as:** ${EVENT_SAY[dr.event || "COMMENT"]}`, (d.review || {}).posted ? `**Posted:** ${new Date(d.review.posted.at).toLocaleString()}` : ""].filter(Boolean).map(x => `- ${x}`).join("\n"),
+    dr.summary ? `## Summary for the author\n\n${dr.summary}` : "",
+    ratings.length ? `## Scores\n\n| Area | Yours | AI | Why |\n| --- | --- | --- | --- |\n${ratings.map(r => `| ${mdCell(r.area)} | ${r.mine || ""} | ${r.ai || ""} | ${mdCell(r.why)} |`).join("\n")}` : "",
+    `## Comments to post (${live.length})\n\n${live.map(cmt).join("\n\n") || "_None._"}`,
+    out.length ? `## Left out (${out.length})\n\n${out.map(cmt).join("\n\n")}` : "",
+    (dr.questions || []).length ? `## Questions to settle\n\n${dr.questions.map(q => [`### ${q.id} · ${q.status === "settled" ? "Settled" : q.answer ? "Answered" : "Open"}`, q.ask, q.why ? `_Why it matters: ${q.why}_` : "",
+      q.answer ? `**Your answer:** ${q.answer}` : "", q.resolution ? `**Resolution:** ${q.resolution}` : "", ...chat.filter(m => m.q === q.id).map(say)].filter(Boolean).join("\n\n")).join("\n\n")}` : "",
+    chat.some(m => !m.q) ? `## Discussion\n\n${chat.filter(m => !m.q).map(say).join("\n\n")}` : "",
+    (dr.context || []).length ? `## What the brains added\n\n${dr.context.map(x => `- ${x}`).join("\n")}` : ""].filter(Boolean).join("\n\n") };
+}
+function triageMd(d) {
+  const p = d.pr || {}, all = Object.values((d.triage || {}).threads || {}).sort((a, b) => (b.worth ?? -1) - (a.worth ?? -1));
+  const one = t => [`### ${t.author || "?"}${t.bot ? " (bot)" : ""}${t.path ? ` · \`${t.path}${t.line ? ":" + t.line : ""}\`` : ""}${t.worth != null ? ` · ${t.worth}% worth fixing` : ""}`,
+    `> ${botComment(t.body).body.replace(/\n/g, "\n> ")}`, t.why ? `**AI's read:** ${t.why}` : "", t.fix ? `**Suggested fix:** ${t.fix}` : "",
+    t.decision ? `**Decision:** ${t.decision === "fix" ? "Fix" : "Won't fix"}` : "", t.reply || (t.decision === "fix" ? t.reply_fix : t.decision === "wont" ? t.reply_wont : "") ? `**Reply:** ${t.reply || (t.decision === "fix" ? t.reply_fix : t.reply_wont)}` : "",
+    t.note ? `**My note for the AI:** ${t.note}` : "", t.posted ? "_Replied on GitHub._" : t.resolved ? "_Resolved._" : ""].filter(Boolean).join("\n\n");
+  return { title: `Comments on #${d.number}: ${p.title || "pull request"}`, md: [p.url ? `**Pull request:** ${p.url}` : "", `${all.length} comment threads.`, all.map(one).join("\n\n")].filter(Boolean).join("\n\n") };
+}
 function rvTabs(n) {
   const mine = /^#review\/yours\//.test(location.hash), diff = /\/diff$/.test(location.hash), base = `#review/${mine ? "yours/" : ""}${n}`;
   return `<nav class="rv-tabs"><a href="${base}"${diff ? "" : ' class="on" aria-current="page"'}>${mine ? "Comments" : "Review"}</a><a href="${base}/diff"${diff ? ' class="on" aria-current="page"' : ""}>Diff</a></nav>`;
 }
 function rvHeader(d, n, p, rv, meta, extra, refresh) {
   const wt = rv.worktree_name || (d.worktree_to_be || "").split("/").pop();
-  return `${rvTabsWrap(n, `<div class="rvh"><div class="grow"><h1>${esc(p.title || "Pull request")} <span class="muted">#${n}</span></h1>
-    <div class="rvh-m">${meta} · <span class="wtchip" title="${esc((d.meta || {}).worktree || d.worktree_to_be || "")}">${icon("folder")}${esc(wt)}</span>${p.url ? ` · <a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>` : ""}</div></div>
-    <div class="rvh-a">${extra}${rv.status === "new" ? "" : `<button class="icon-btn" ${refresh} title="Refresh" aria-label="Refresh">${icon("refresh")}</button>`}</div></div>`)}`;
+  return `${rvTabsWrap(n, `<div class="rvh" data-model="${esc((d.meta || {}).model || "")}"><div class="grow"><h1>${esc(p.title || "Pull request")} <span class="muted">#${n}</span></h1>
+    <div class="rvh-m">${meta} · <span class="wtchip" title="${esc((d.meta || {}).worktree || d.worktree_to_be || "")}">${icon("folder")}${esc(wt)}</span>${(d.meta || {}).model && rv.status !== "new" ? ` · <span class="tg" title="The model this review's AI runs on (its chat too). Pick another when you re-run it.">${esc(modelName(d.meta.model))}</span>` : ""}${p.url ? ` · <a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>` : ""}</div></div>
+    <div class="rvh-a">${(d.meta || {}).session ? `<a class="btn small" href="#sessions/${esc(d.meta.session)}" title="Open the Claude Code session the review's AI works in: everything it read and did">${icon("sessions")}AI session</a>` : ""}${extra}${rv.status === "new" ? "" : `<button class="icon-btn" ${refresh} title="Refresh" aria-label="Refresh">${icon("refresh")}</button>`}</div></div>`)}`;
 }
 const rvTabsWrap = (n, header) => `${header}${rvTabs(n)}`;
 const FOCUS_HINT = "Anything specific for the AI? e.g. focus on the migration and auth, ignore the generated client, check it against ATO-123 (optional)";
 function rvStart(label, attr, unlocked, text) {
-  return `<div class="rv-empty"><p>${text}</p><textarea class="rv-focus" rows="3" placeholder="${esc(FOCUS_HINT)}"></textarea><button class="btn primary" ${attr}${unlocked ? "" : ' disabled title="Run lfg ui in your terminal to unlock"'}>${label}</button></div>`;
+  return `<div class="rv-empty"><p>${text}</p><textarea class="rv-focus" rows="3" placeholder="${esc(FOCUS_HINT)}"></textarea>${rvAttachHtml()}<div class="rv-start-a">${modelPicker("", { def: "review", key: "lfg.rv.model", title: "The model the review's AI runs on. Its chat uses the same one." })}<button class="btn primary" ${attr}${unlocked ? "" : ' disabled title="Run lfg ui in your terminal to unlock"'}>${label}</button></div></div>`;
+}
+/* Which model a review runs on: the models your Claude Code sign-in offers (as its /model shows them), or LFG's
+   setting. Filled in once the list arrives; your last pick is remembered. */
+const modelName = v => { const m = ((state.models || {}).models || []).find(x => x.value === v); return m ? m.label : String(v || "").replace(/^claude-/, ""); };
+/* Supporting files for a review (designs, specs, screenshots, documents): the paperclip, dropping them on the
+   instructions, or pasting a screenshot there. Uploaded as Studio's attachments are; the AI reads each one. */
+function rvAttachHtml() {
+  return `<div class="rv-att" data-rv-att><button type="button" class="btn small" data-rv-att-add title="Add designs, specs, screenshots or documents for the AI to read first. You can also drop files on the instructions or paste a screenshot there.">${icon("clip")}Add files</button><input type="file" multiple hidden><span class="rv-att-list"></span></div>`;
+}
+function wireAttach(root) {
+  $$("[data-rv-att]", root).forEach(box => {
+    if (box.__att) return;
+    const att = box.__att = [], list = $(".rv-att-list", box), input = $("input[type=file]", box);
+    const ta = $(".rv-focus, #fx-focus", box.parentElement);
+    const paint = () => {
+      list.innerHTML = att.map((a, i) => `<span class="ss-chip${a.path ? "" : " up"}" title="${esc(a.name)}${a.path ? "" : " (adding…)"}">${a.thumb ? `<img src="${a.thumb}" alt="">` : icon("docs")}<span>${esc(a.name)}</span><button type="button" data-att-x="${i}" aria-label="Remove ${esc(a.name)}">&times;</button></span>`).join("");
+      $$("[data-att-x]", list).forEach(b => b.onclick = () => { att.splice(+b.dataset.attX, 1); paint(); });
+    };
+    const add = async files => {
+      for (const f of Array.from(files || [])) {
+        if (att.length >= 10) { alert("Attach up to 10 files at a time."); break; }
+        const a = { name: f.name || "pasted-image.png" }; att.push(a); paint();
+        try {
+          const x = await ssPrepFile(f); a.thumb = x.thumb; paint();
+          const r = await save("pr_upload", { repo: state.repo, name: a.name, type: x.type, data: x.data });
+          if (!r.ok) throw new Error(r.why || "couldn't attach it");
+          Object.assign(a, { path: r.path, type: r.type });
+        } catch (e) { att.splice(att.indexOf(a), 1); alert(`${a.name}: ${String(e.message || e).replace(/`/g, "")}`); }
+        paint();
+      }
+    };
+    $("[data-rv-att-add]", box).onclick = () => input.click();
+    input.onchange = () => { add(input.files); input.value = ""; };
+    if (ta) {
+      const hasFiles = e => Array.from((e.dataTransfer || {}).types || []).includes("Files");
+      ta.addEventListener("dragover", e => { if (hasFiles(e)) { e.preventDefault(); ta.classList.add("drop"); } });
+      ta.addEventListener("dragleave", () => ta.classList.remove("drop"));
+      ta.addEventListener("drop", e => { if (!hasFiles(e)) return; e.preventDefault(); ta.classList.remove("drop"); add(e.dataTransfer.files); });
+      ta.addEventListener("paste", e => { const fs = Array.from((e.clipboardData || {}).files || []); if (fs.length) { e.preventDefault(); add(fs); } });
+    }
+  });
+}
+/* the files attached in a start box or dialog: null while one is still uploading */
+function attachedIn(root) {
+  const box = $("[data-rv-att]", root), att = (box && box.__att) || [];
+  if (att.some(a => !a.path)) { alert("A file is still being added: wait a moment."); return null; }
+  return att.map(a => ({ path: a.path, type: a.type || "" }));
+}
+/* The one model picker, used everywhere LFG lets you choose a model (Reviews, Studio, Settings → Agent models).
+   It lists every model by family and version and leaves out the ones your Claude Code can't run, once you've
+   checked (Check which models work: one tiny request per model). ✓ marks a model known to work on your account:
+   checked, offered by your account, or run before here.
+   opts.def: "review" (LFG's setting for reviews), "claude" (Claude Code's own default), or "" (no default: pick one)
+   opts.key: where the last pick is remembered (localStorage); opts.attr: extra attributes for the <select> */
+function modelPicker(cur, opts) {
+  const o = opts || {};
+  return `<span class="model-pick"${o.title ? ` title="${esc(o.title)}"` : ""}>${o.label === false ? "" : `<span class="muted small">${esc(o.label || "Model")}</span>`}<select class="model-sel" data-model-sel data-cur="${esc(cur || "")}" data-def="${esc(o.def || "")}" data-key="${esc(o.key || "")}" ${o.attr || ""}>${cur ? `<option value="${esc(cur)}" selected>${esc(cur)}</option>` : `<option value="">${o.def === "claude" ? "Claude Code's default" : o.def === "review" ? "LFG's setting" : "Loading…"}</option>`}</select><span class="model-key muted small"><span title="Known to work on your Claude account: checked, offered to your account, or run before here. Unmarked models haven't been checked yet.">✓ works</span> · <a href="#" data-model-check>Check which models work</a></span></span>`;
+}
+const modelWorks = m => m.access === "yes" || (m.access !== "no" && (m.account || m.used));
+async function loadModels(fresh) {
+  if (!state.models || fresh) state.models = await api("models").catch(() => ({ models: [], review_default: "opus", check: {} }));
+  return state.models;
+}
+async function fillModels(root) {
+  const sels = $$("[data-model-sel]", root);
+  if (!sels.length) return;
+  const M = await loadModels();
+  const fams = []; (M.models || []).forEach(m => { let g = fams.find(f => f[0] === m.family); if (!g) fams.push(g = [m.family, []]); g[1].push(m); });
+  sels.forEach(sel => {
+    const key = sel.dataset.key, def = sel.dataset.def;
+    const want = sel.dataset.cur || (key && localStorage.getItem(key)) || "";
+    const opt = m => `<option value="${esc(m.value)}" title="${esc([m.value, m.description, modelWorks(m) ? "Works on your account" : m.access === "no" ? `Your Claude Code can't run it${m.why ? ": " + m.why : ""}` : "Not checked yet"].filter(Boolean).join(" · "))}">${esc(m.label)}${m.description ? ` · ${esc(m.description.replace(/^[^·]*·\s*/, ""))}` : ""}${modelWorks(m) ? " ✓" : ""}${m.access === "no" ? " (not available)" : ""}</option>`;
+    // a model your Claude Code can't run is left out, unless it's the one already chosen
+    const show = m => m.access !== "no" || m.value === want;
+    const defOpt = def === "review" ? `<option value="">LFG's setting (${esc(modelName(M.review_default) || M.review_default)})</option>`
+      : def === "claude" ? `<option value="">Claude Code's default</option>` : "";
+    const known = (M.models || []).some(m => m.value === want);
+    sel.innerHTML = defOpt + fams.map(([f, ms]) => { const v = ms.filter(show); return v.length ? `<optgroup label="${esc(f)}">${v.map(opt).join("")}</optgroup>` : ""; }).join("") +
+      (want && !known ? `<option value="${esc(want)}">${esc(want)}</option>` : "");
+    sel.value = want || (def ? "" : sel.options[0] ? sel.options[0].value : "");
+    if (key) sel.onchange = () => localStorage.setItem(key, sel.value);
+    const key2 = sel.parentElement.querySelector("[data-model-check]");
+    if (key2) modelCheckLink(key2, M.check || {});
+  });
+  $$(".set-model-key [data-model-check]", root).forEach(a => modelCheckLink(a, M.check || {}));
+}
+/* Check which models work: after you confirm, one tiny request per model; the pickers update as results arrive */
+function modelCheckLink(a, c) {
+  a.textContent = c.running ? `Checking… ${c.done || 0} of ${c.total || "?"}` : c.checked_at ? `Checked ${ago(c.checked_at)} · check again` : "Check which models work";
+  a.onclick = async e => {
+    e.preventDefault();
+    const n = ((state.models || {}).models || []).filter(m => m.family !== "Your account" && m.family !== "Latest of each" && m.family !== "Other").length;
+    if ((state.models.check || {}).running) return;
+    if (!confirm(`Check which models your Claude Code can run?\n\nLFG sends one tiny request ("Reply OK") to each of the ${n} models, a few at a time, from an empty folder with no tools. It uses a small amount of your Claude usage and takes a minute or two. Models that don't work are then left out of every model picker.`)) return;
+    const r = await save("models_check", {});
+    if (!r.ok) return alert(String(r.why || "Couldn't start the check.").replace(/`/g, ""));
+    pollModelCheck();
+  };
+}
+async function pollModelCheck() {
+  const M = await loadModels(true);
+  fillModels(document);
+  if ((M.check || {}).running) setTimeout(pollModelCheck, 3000);
+  else toastText("Model check finished");
 }
 /* Start or redo an AI pass with optional instructions: the box on the start screen, else a small sheet */
 function withFocus(b, title, explain, label, go) {
-  const box = b.closest(".rv-empty") && $(".rv-focus", b.closest(".rv-empty"));
-  if (box) return go(box.value.trim());
+  const empty = b.closest(".rv-empty"), box = empty && $(".rv-focus", empty);
+  if (box) { const sel = $("[data-model-sel]", empty), files = attachedIn(empty); if (!files) return; return go(box.value.trim(), sel ? sel.value : "", files); }
+  const cur = ($(".rvh") || { dataset: {} }).dataset.model || "";
   openDrawer(title, `<div class="readable td-sheet"><p class="muted small">${explain}</p>
     <label>Instructions for the AI<textarea id="fx-focus" rows="5" placeholder="${esc(FOCUS_HINT)}"></textarea></label>
+    ${rvAttachHtml()}
+    <div class="rv-start-a">${modelPicker(cur, { def: "review", key: "lfg.rv.model", title: "The model the review's AI runs on. Its chat uses the same one." })}</div>
     <p class="row"><button class="btn primary" id="fx-go">${esc(label)}</button><button class="btn" id="fx-cancel">Cancel</button></p></div>`);
+  fillModels($("#drawer-body")); wireAttach($("#drawer-body"));
   $("#fx-focus").focus();
   $("#fx-cancel").onclick = closeDrawer;
   $("#fx-focus").onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) $("#fx-go").click(); };
-  $("#fx-go").onclick = () => { const f = $("#fx-focus").value.trim(); closeDrawer(); go(f); };
+  $("#fx-go").onclick = () => { const f = $("#fx-focus").value.trim(), sel = $("#drawer-body [data-model-sel]"), files = attachedIn($("#drawer-body")); if (!files) return; const m = sel ? sel.value : ""; closeDrawer(); go(f, m, files); };
 }
 const VIA_SAY = { headroom: "via Headroom", direct: "not through Headroom" };
-function rvChat(d, working, dis) {
-  const msgs = (d.chat || []).map(m => `<div class="msg ${m.role === "me" ? "me" : "ai"}${m.error ? " bad" : ""}">${m.role === "me" ? esc(m.text) : `<div class="md">${md(m.text)}</div>`}${(m.changed && m.changed.length) || m.via ? `<div class="meta">${[m.changed && m.changed.length ? `Updated ${esc(m.changed.join(", "))}` : "", m.cost ? usd(m.cost) : "", VIA_SAY[m.via] || ""].filter(Boolean).join(" · ")}</div>` : ""}</div>`).join("");
-  return `<aside class="rv-chat"><div class="rv-chat-head">Talk it through</div><div class="rv-msgs" id="rv-msgs">${msgs || '<p class="muted small">The AI\'s read lands here. Push back, answer its questions, or ask for changes.</p>'}${working ? '<div class="msg ai muted"><span class="spin"></span>Thinking…</div>' : ""}</div>
-    <div class="rv-send"><textarea id="rv-text" rows="2" placeholder="${d.mode === "triage" ? "Why only 30% on the null check?" : "Ask or push back"}"${dis}></textarea><button class="btn small" data-rv-ask${dis}>Send</button></div></aside>`;
+/* Which question each chat message belongs to: tagged ones, and (from before tagging) a message starting
+   "About Q2" with the AI's answer after it. The rest is the general chat. */
+function rvThreads(chat) {
+  let cur = null;
+  return (chat || []).map(m => {
+    if (m.role === "me") cur = m.q || (/^About (Q\d+)\b/.exec(m.text || "") || [])[1] || null;
+    return Object.assign({}, m, { q: m.q || cur });
+  });
 }
-
+function rvMsg(m) {
+  const who = m.role === "me" ? `<b>You</b>` : `<b>LFG</b><span class="tag blue">AI</span>${m.error ? '<span class="tag bad">didn\'t finish</span>' : ""}`;
+  const meta = [m.fix ? "asked for a fix" : "", m.fix_run ? `<a href="#runs/${esc(m.fix_run)}">fix run</a>` : "", m.session ? `<a href="#sessions/${esc(m.session)}">its session</a>` : "", m.changed && m.changed.length ? `updated ${esc(m.changed.join(", "))}` : "", m.cost ? usd(m.cost) : "", VIA_SAY[m.via] || ""].filter(Boolean).join(" · ");
+  return `<div class="th-m${m.error ? " bad" : ""}">${m.role === "me" ? avMe() : avAi()}<div class="th-c"><div class="th-who">${who}${m.ts ? `<span>${ago(m.ts)}</span>` : ""}</div>
+    ${m.role === "me" ? `<div class="th-text">${esc(m.text)}</div>${(m.files || []).length ? `<div class="rv-att-list">${m.files.map(f => `<span class="ss-chip" title="Attached for the AI to read">${icon(f.image ? "review" : "docs")}<span>${esc(f.name)}</span></span>`).join("")}</div>` : ""}` : `<div class="th-text md">${md(String(m.text || "").replace(/^\s*\*\*LFG:\*\*[^\n]*\n+/, ""))}</div>`}${meta ? `<div class="th-meta">${meta}</div>` : ""}</div></div>`;
+}
+const thinking = what => `<div class="th-m">${avAi()}<div class="th-c"><div class="th-who"><b>LFG</b><span class="tag blue">AI</span></div><div class="th-text muted"><span class="spin"></span> ${what}</div></div></div>`;
+/* Questions to settle: each one folds open to its own discussion with the AI. Settling one (your answer, or the
+   AI's once the discussion decides it) brings the comments it decides in line: changed or left out, with why. */
+function rvQuestions(questions, d, rv, dis, comments) {
+  const msgs = rvThreads(d.chat), open = (state.rvQOpen || {})[d.number] || new Set();
+  const settled = questions.filter(q => q.status === "settled").length;
+  const one = q => {
+    const th = msgs.filter(m => m.q === q.id), busy = rv.status === "working" && rv.job_q === q.id;
+    const st = q.status === "settled" ? tagHtml("Settled", "ok") : q.answer ? tagHtml("Answered", "on") : tagHtml("Open", "");
+    const hit = comments.filter(c => c.changed_by === q.id);
+    return `<details class="rvq${q.status === "settled" ? " settled" : ""}" data-qd="${esc(q.id)}"${open.has(q.id) || busy ? " open" : ""}>
+      <summary><span class="rvq-id">${esc(q.id)}</span><span class="grow rvq-ask">${txt(q.ask)}</span>${st}${th.length ? `<span class="rvq-n" title="Messages">${icon("review")}${th.length}</span>` : ""}${busy ? '<span class="spin"></span>' : ""}<span class="df-chev">${icon("chev")}</span></summary>
+      <div class="rvq-b">${q.why ? `<p class="rvq-why">${txt(q.why)}</p>` : ""}
+        ${q.status === "settled" ? `<div class="rvq-res">${icon("checks")}<div class="grow"><b>Settled${q.settled_by === "you" ? " by you" : " in the discussion"}</b>${q.resolution ? `<div>${txt(q.resolution)}</div>` : ""}${hit.length ? `<div class="muted small">Changed ${hit.map(c => `${esc(c.id)}${c.dropped ? " (left out)" : ""}`).join(", ")}</div>` : ""}</div><button class="btn small" data-rvq-mark="open"${dis}>Reopen</button></div>` : ""}
+        <div class="rv-q" data-q="${esc(q.id)}" data-status="${esc(q.status || "open")}"><label class="rvq-ans"><span>Your answer</span><textarea class="inline-edit" rows="1" placeholder="What you know or decided"${dis}>${esc(q.answer || "")}</textarea></label></div>
+        <div class="th-list">${th.map(rvMsg).join("")}${busy ? thinking("Thinking it through…") : ""}</div>
+        <div class="rvq-reply"><textarea rows="2" placeholder="Ask about this question, or push back"${dis}></textarea>
+          <div class="rvq-acts">${q.status === "settled" ? "" : `<button class="btn small" data-rvq-settle title="Send your answer: the AI settles the question and updates the comments it decides"${dis}>Settle with my answer</button><button class="btn small" data-rvq-mark="settled" title="Mark it settled yourself; nothing is sent"${dis}>Mark settled</button>`}<span class="grow"></span><button class="btn small primary" data-rvq-ask${dis}>Send</button></div></div>
+      </div></details>`;
+  };
+  return `<div class="rv-card rvq-card"><div class="rv-card-h">Questions to settle<span class="muted small">${settled} of ${questions.length} settled</span></div>${questions.map(one).join("")}</div>`;
+}
+function rvChat(d, working, dis) {
+  const general = rvThreads(d.chat).filter(m => !m.q), jq = (d.review || {}).job_q;
+  const msgsNew = general.map(rvMsg).join("");
+  const asked = (d.chat || []).length - general.length;
+  const fixing = (d.fixes || []).some(f => f.working), branch = (d.pr || {}).headRefName;
+  return `<aside class="rv-chat"><div class="rv-chat-head"><b>Talk it through</b>${asked ? `<span class="muted small">Question discussions are under each question</span>` : ""}</div>
+    <div class="rv-msgs th-list" id="rv-msgs">${msgsNew || '<p class="muted small">The AI\'s read lands here. Push back or ask for changes. Discuss a question under the question itself.</p>'}${working && !jq ? thinking("Thinking…") : ""}${fixing ? `<span data-fx-working hidden></span>${thinking("Fixing it on the PR's branch…")}` : ""}</div>
+    <div class="rv-send"><textarea id="rv-text" rows="2" placeholder="${d.mode === "triage" ? "Why only 30% on the null check? Or: fix the null check" : "Ask, push back, or say what to fix"}"${dis}></textarea><div class="rv-send-a"><span class="muted small">⌘↵ to send</span><span class="grow"></span><button class="btn small" data-rv-fix="${esc(branch || "the PR's branch")}"${dis || fixing ? " disabled" : ""} title="${fixing ? "A fix run for this pull request is still going" : `A fix run makes the change you wrote on ${esc(branch || "the PR's branch")}, with the AI's last answer here as context. Changes stay uncommitted for you; the result comes back here.`}">Fix it</button><button class="btn small primary" data-rv-ask${dis}>Send</button></div></div></aside>`;
+}
 /* Review bots (CodeRabbit, Devin and the like) open with a label line ("Stability | Major | Quick win") and wrap
    parts in HTML: the label becomes tags, the AI-agent prompt goes, <summary> becomes a bold line. */
 function botComment(body) {
@@ -2444,13 +3084,13 @@ function fixCard(all, d, title, score, unlocked) {
     const ids = Object.keys(r.items).length ? Object.keys(r.items) : all.filter(t => t.fix_run === r.run).map(t => t.id);
     const head = r.working ? `<span class="spin"></span>AI fixing ${plural(ids.length, "comment")} · started ${ago(r.working === true ? "" : r.working)}`
       : r.ok ? `Fix run finished ${ago(r.at)}${r.cost ? ` · ${usd(r.cost)}` : ""}${VIA_SAY[r.via] ? ` · ${VIA_SAY[r.via]}` : ""}` : `The fix run didn't finish ${ago(r.at)}`;
-    return `<div class="fx-run"${r.working ? " data-fx-working" : ""}><div class="fx-run-h"><span class="grow">${head}</span><a class="small" href="#runs/${encodeURIComponent(r.run)}">Open the run →</a></div>
+    return `<div class="fx-run"${r.working ? " data-fx-working" : ""}><div class="fx-run-h"><span class="grow">${head}</span>${r.session ? `<a class="small" href="#sessions/${esc(r.session)}" title="The Claude Code session this fix run ran in">Open session →</a>` : ""}<a class="small" href="#runs/${encodeURIComponent(r.run)}">Open the run →</a></div>
       ${ids.map(i => { const t = byId[i], x = r.items[i]; if (!t) return ""; const st = x ? FIX_SAY[x.status] : r.working ? FIX_SAY.working : null;
         return `${item(t, x && x.note ? `<span class="fx-note">${esc(x.note)}</span>` : "")}${st ? tagHtml(...st) : ""}</div>`; }).join("")}</div>`;
   };
   return `<div class="rv-card fx-card"><div class="fx-h"><b>Fix list</b><span class="muted small">${waiting.length ? `${plural(waiting.length, "comment")} to fix` : "nothing waiting"}${w ? ` · on <span class="brtag">${esc(w.branch)}</span>` : ""}</span><span class="grow"></span>
       <button class="btn primary small" data-fx-all${waiting.length && !busy && unlocked && w ? "" : " disabled"}${busy ? ' title="A fix run is still going"' : ""}>Fix all${waiting.length ? ` (${waiting.length})` : ""}</button></div>
-    ${waiting.map(t => `${item(t)}<button class="x" data-fx-rm="${esc(t.id)}" title="Take it off the fix list" aria-label="Remove from the fix list"${unlocked ? "" : " disabled"}>×</button></div>`).join("")}
+    ${waiting.map(t => `${item(t, t.note ? `<span class="fx-note" title="Your note for the AI">Your note: ${esc(t.note)}</span>` : "")}<button class="x" data-fx-rm="${esc(t.id)}" title="Take it off the fix list" aria-label="Remove from the fix list"${unlocked ? "" : " disabled"}>×</button></div>`).join("")}
     ${waiting.length && w ? `<p class="muted small fx-foot">Fix all runs <code>/lfg:fix</code> in ${w.exists ? "the checkout that has this branch" : "a new worktree"}, <code title="${esc(w.path)}">${esc(w.path.split("/").slice(-2).join("/"))}</code>, as a run you can follow on the Runs page. Changes stay unstaged; you commit.</p>` : ""}
     ${runs.map(runHtml).join("")}</div>`;
 }
@@ -2465,7 +3105,7 @@ async function triagePage(n, unlocked) {
   const all = Object.values((d.triage || {}).threads || {});
   const open = all.filter(t => !t.resolved && !t.posted).sort((a, b) => (b.worth ?? -1) - (a.worth ?? -1));
   const closed = all.filter(t => t.resolved || t.posted);
-  const header = rvHeader(d, n, p, rv, `your pull request · ${esc(p.baseRefName || "")} ← ${esc(p.headRefName || "")}`, "",
+  const header = rvHeader(d, n, p, rv, `your pull request · ${esc(p.baseRefName || "")} ← ${esc(p.headRefName || "")}`, rv.status === "new" && !(d.fixes || []).length ? "" : `${rv.status === "new" ? "" : exportBtn(() => triageMd(d))}<button class="btn small" data-rv-fresh${working || !unlocked ? " disabled" : ""}${working ? ' title="The AI is still working"' : ' title="Clear this review and its fix runs, and start over"'}>Start fresh</button>`,
     `data-tr-start${working || !unlocked ? " disabled" : ""}`);
   if (rv.status === "new") return `${header}${stackCard(d.stack)}${rvStart("Read the comments", "data-tr-start", unlocked, "An AI reads every comment on this pull request against your code, the code graphs and the brains, says how likely each is worth fixing, and drafts your reply either way. Nothing is sent until you send it.")}`;
   const dis = working || rv.pr_state || !unlocked ? " disabled" : "";
@@ -2482,9 +3122,10 @@ async function triagePage(n, unlocked) {
     const reply = t.reply != null && t.reply !== "" ? t.reply : t.decision === "fix" ? t.reply_fix || "" : t.decision === "wont" ? t.reply_wont || "" : "";
     const bc = botComment(t.body);
     return `<div class="rv-t" data-t="${esc(t.id)}"><div class="rv-t-row">${score(t)}<details class="grow rv-t-d"><summary><span class="rv-t-title">${esc(title({ body: bc.body }))}</span><span class="rv-t-m">${bc.tags.map(x => tagHtml(x, TAG_TONE[x.toLowerCase()] || "")).join("")}${esc(t.author || "?")}${t.bot ? " (bot)" : ""}${t.path ? ` · <span title="${esc(t.path)}">${esc(t.path.split("/").pop())}${t.line ? ":" + t.line : ""}</span>` : ""}${t.outdated ? " · outdated" : ""}${t.from_summary ? ` ${tagHtml("in the review summary", "")}` : ""}${fixTag(t)}</span>${t.why ? `<span class="ai-line"><b>AI</b>${esc(firstSentence(t.why))}</span>` : ""}</summary>
-        <div class="rv-t-x">${t.why || t.fix ? `<div class="ai-take"><div class="ai-h"><span class="ai-badge">AI</span>${t.worth != null ? `${t.worth}% worth fixing` : "The AI's read"}</div>${t.why ? `<p>${txt(t.why)}</p>` : ""}${t.fix ? `<p class="ai-fix"><b>Suggested fix</b>${txt(t.fix)}</p>` : ""}</div>` : ""}<div class="rv-src">${esc(t.author || "?")}${t.bot ? " (bot)" : ""} wrote</div><div class="md">${md(bc.body)}</div>${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener noreferrer" class="small">Open on GitHub ↗</a>` : ""}</div></details>
+        <div class="rv-t-x">${t.why || t.fix ? `<div class="ai-take"><div class="ai-h"><span class="ai-badge">AI</span>${t.worth != null ? `${t.worth}% worth fixing` : "The AI's read"}</div>${t.why ? `<p>${txt(t.why)}</p>` : ""}${t.fix ? `<p class="ai-fix"><b>Suggested fix</b>${txt(t.fix)}</p>` : ""}</div>` : ""}${t.path ? rvCode(t) : ""}<div class="rv-src">${esc(t.author || "?")}${t.bot ? " (bot)" : ""} wrote</div><div class="md">${md(bc.body)}</div>${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener noreferrer" class="small">Open on GitHub ↗</a>` : ""}</div></details>
       <span class="seg">${[["fix", "Fix"], ["wont", "Won't fix"]].map(([k, l]) => `<button class="pill wide${t.decision === k ? " on" : ""}" data-dec="${k}"${k === "fix" ? ' title="Fix it, and put it on the fix list"' : ""}${dis}>${l}</button>`).join("")}</span></div>
-      ${t.decision === "fix" || t.decision === "wont" ? `<div class="rv-reply"><span class="muted">↳</span><textarea class="inline-edit" rows="1"${dis}>${esc(reply)}</textarea></div>` : ""}
+      ${t.decision === "fix" || t.decision === "wont" ? `<div class="rv-reply"><span class="rv-lbl" title="Posted on GitHub as your reply to this comment">Reply on GitHub</span><textarea class="inline-edit" rows="1" data-reply${dis}>${esc(reply)}</textarea></div>
+      <div class="rv-note${t.note ? " on" : ""}"><span class="rv-lbl ai" title="Only the AI sees this; it's never posted">Note for the AI</span>${t.note ? "" : `<button class="linkish" data-note-open${dis}>+ Add a note${t.decision === "fix" ? " for the fix" : ""}</button>`}<textarea class="inline-edit" rows="2" data-note${t.note ? "" : " hidden"} placeholder="${t.decision === "fix" ? "What the fix should do or watch out for, e.g. keep the old API working, add a test for the empty case. The fix run follows this." : "Why you're not fixing it, or anything the AI should keep in mind for this comment."} Only the AI sees it; never posted."${dis}>${esc(t.note || "")}</textarea></div>` : ""}
       ${t.decision === "wont" && reasons.length > 1 ? `<div class="reasons">${reasons.map((r, i) => `<button class="chip${reply === r ? " on" : ""}" data-reason="${i}" title="${esc(r)}"${dis}>${esc(r.length > 48 ? r.slice(0, 46) + "…" : r)}</button>`).join("")}</div>` : ""}</div>`;
   };
   state.trReasons = Object.fromEntries(all.map(t => [t.id, [t.reply_wont].concat(t.wont_reasons || []).filter(Boolean)]));
@@ -2507,16 +3148,112 @@ function rvDraft(root) {
     event: g("#rv-event") ? g("#rv-event").value : undefined,
     include_ratings: g("#rv-rates") ? g("#rv-rates").checked : undefined,
     ratings: $$(".pills", root).map(p => ({ area: p.dataset.area, mine: +(($(".pill.on", p) || {}).dataset || {}).v || null })),
-    questions: $$(".rv-q", root).map(q => ({ id: q.dataset.q, answer: $("textarea", q).value })),
+    questions: $$(".rv-q", root).map(q => ({ id: q.dataset.q, answer: $("textarea", q).value, status: q.dataset.status })),
     comments: $$(".rv-c", root).map(c => ({ id: c.dataset.c, path: c.dataset.path, line: c.dataset.line ? +c.dataset.line : null, severity: $(".rv-sev", c) ? $(".rv-sev", c).value : c.dataset.sev, source: c.dataset.src, body: $("textarea", c).value, include: $("input[type=checkbox]", c).checked })),
   };
 }
 let rvTimer = null, rvPoll = null;
+/* The Reviews list: pick PRs that wait on you into your backlog, order it, and ask the people on your PRs for a review. */
+function wireReviewList(root) {
+  if (root.__rvList) return;  // one set of listeners on the page: the tabs draw their rows later, on click
+  root.__rvList = true;
+  const listing = () => /^#review\/?$/.test(location.hash);
+  const bl = async (body, msg) => { const r = await save("pr_backlog", Object.assign({ repo: state.repo }, body)); if (!r.ok) return alert(String(r.why || "Not saved.")); if (msg) toastText(msg); route({ soft: true }); };
+  const picks = () => $$("[data-bl-pick]", root).filter(x => x.checked).map(x => +x.dataset.blPick);
+  const paint = () => {
+    const k = picks().length, all = $("[data-bl-all]", root), add = $("[data-bl-add]", root), c = $("[data-bl-count]", root), open = $$("[data-bl-pick]:not([disabled])", root).length;
+    if (add) add.disabled = !k;
+    if (c && open) c.textContent = k ? `${k} selected` : "Select pull requests to add them to your backlog";
+    if (all) { all.checked = !!k && k === open; all.indeterminate = k > 0 && k < open; }
+    $$("[data-bl-pick]", root).forEach(x => x.closest(".rv-pick").classList.toggle("on", x.checked));
+  };
+  root.addEventListener("change", e => {
+    if (!listing()) return;
+    if (e.target.matches("[data-bl-all]")) { $$("[data-bl-pick]:not([disabled])", root).forEach(x => { x.checked = e.target.checked; }); paint(); }
+    else if (e.target.matches("[data-bl-pick]")) paint();
+  });
+  root.addEventListener("click", e => {
+    if (!listing()) return;
+    const t = e.target.closest("[data-bl-add], [data-bl-up], [data-bl-down], [data-bl-rm], [data-rq]");
+    if (!t || t.disabled) return;
+    e.preventDefault();
+    if (t.matches("[data-bl-add]")) { const k = picks(); bl({ add: k }, `${plural(k.length, "pull request")} added to your backlog`); }
+    else if (t.matches("[data-bl-rm]")) bl({ remove: +t.dataset.blRm }, `#${t.dataset.blRm} taken off your backlog`);
+    else if (t.matches("[data-rq]")) requestReviews(+t.dataset.rq);
+    else {
+      const o = $$(".rv-bl", root).map(x => +x.dataset.pr), k = +(t.dataset.blUp || t.dataset.blDown), i = o.indexOf(k), j = i + (t.dataset.blUp ? -1 : 1);
+      if (j >= 0 && j < o.length) { [o[i], o[j]] = [o[j], o[i]]; bl({ order: o }); }
+    }
+  });
+}
+/* Ask the people on your PR for a review: everyone ticked to start with; bots can't be asked. */
+function requestReviews(n) {
+  const p = (state.rvMine || []).find(x => x.number === n); if (!p) return;
+  const ppl = (p.reviewers || []).filter(r => !r.bot), bots = (p.reviewers || []).filter(r => r.bot);
+  const key = r => r.login || "team:" + r.team;
+  const row = r => { const [say] = r.requested && (!r.state || r.state === "COMMENTED") ? ["asked, hasn't reviewed yet"] : [(REVIEW_SAY[r.state] || ["asked"])[0].toLowerCase() + (r.at ? ` ${ago(r.at)}` : "")];
+    return `<label class="rq-row"><input type="checkbox" value="${esc(key(r))}" checked>${reviewerTag(r)}<span class="muted small">${esc(say)}${r.state && r.state !== "COMMENTED" ? " · asks them to look again" : ""}</span></label>`; };
+  openDrawer(`Request review on #${n}`, `<div class="readable rq">
+    <p class="muted small">${esc(p.title || "")}</p>
+    <p>Everyone who reviewed or was asked to review this pull request. GitHub notifies each one; people who already reviewed are asked to look again.</p>
+    <div class="rq-list">${ppl.map(row).join("")}</div>
+    ${bots.length ? `<p class="muted small">Not asked (bots can't be): ${bots.map(r => "@" + esc(r.login)).join(", ")}</p>` : ""}
+    <p class="row"><button class="btn primary" id="rq-go">Request review</button><span class="muted small" id="rq-msg"></span></p></div>`);
+  const go = $("#rq-go"), boxes = () => $$("#drawer-body .rq-list input").filter(x => x.checked).map(x => x.value);
+  const label = () => { const k = boxes().length; go.disabled = !k; go.textContent = k ? `Request review from ${(k === 1 ? "1 person" : `${k} people`)}` : "Pick someone"; };
+  $$("#drawer-body .rq-list input").forEach(x => x.onchange = label); label();
+  go.onclick = async () => {
+    const who = boxes(); if (!who.length) return;
+    if (!confirm(`Ask ${who.map(x => x.startsWith("team:") ? x.slice(5) : "@" + x).join(", ")} to review #${n} on GitHub?`)) return;
+    go.disabled = true; go.textContent = "Asking…";
+    const r = await save("pr_request_reviews", { repo: state.repo, n, people: who });
+    if (!r.ok) { $("#rq-msg").innerHTML = `<span class="td-err">${fmtWhy(r.why || "Not sent.")}</span>`; label(); return; }
+    closeDrawer(); toastText(`Review requested from ${(who.length === 1 ? "1 person" : `${who.length} people`)} on #${n}`); state.prFresh = true; route({ soft: true });
+  };
+}
+/* Start fresh: clear this PR's review (analysis, chat, decisions, worktree; kept in an archive folder) and its fix
+   runs, and keep the fixes they made or put them aside in a git stash. Nothing on GitHub changes. */
+async function startFresh(n, mine) {
+  openDrawer(`Start fresh on #${n}`, `<div class="readable"><p class="muted small"><span class="spin"></span> Looking at this review and its fixes…</p></div>`);
+  const f = await api("pr_fresh", { n });
+  if (f.available === false) { $("#drawer-body").innerHTML = `<div class="readable">${unavailable(f)}</div>`; return; }
+  const files = f.changes.reduce((a, c) => a + c.files.length, 0);
+  const fixes = f.changes.length ? `<div class="fr-fixes"><b>The fixes still uncommitted</b>
+      ${f.changes.map(c => `<p class="muted small">${plural(c.files.length, "file")} on <span class="brtag">${esc(c.branch || "?")}</span> in <code title="${esc(c.checkout)}">${esc(c.checkout.split("/").slice(-2).join("/"))}</code></p><details class="fr-files"><summary class="small">Show the files</summary><ul class="small">${c.files.map(x => `<li><code>${esc(x)}</code></li>`).join("")}</ul></details>`).join("")}
+      <label class="fr-opt"><input type="radio" name="fr-fixes" value="keep" checked><span><b>Keep the fixes</b><span class="muted small">They stay in the checkout as they are. The fresh review reads the code as it is now.</span></span></label>
+      <label class="fr-opt"><input type="radio" name="fr-fixes" value="stash"><span><b>Remove the fixes</b><span class="muted small">They're put aside in a git stash, not deleted: <code>git stash pop</code> in that checkout brings them back. Your own edits to these files are put aside with them.</span></span></label></div>`
+    : f.fix_runs.length ? `<p class="muted small">Its fix runs left no uncommitted changes (they were committed or undone), so there are no fixes to keep or remove.</p>` : "";
+  $("#drawer-body").innerHTML = `<div class="readable fr">
+    <p>This clears everything LFG has for this pull request and starts it like the first time:</p>
+    <ul class="small">
+      ${f.has_review ? `<li>the AI's analysis, ${mine ? "the comment threads' reads, your Fix / Won't fix decisions and notes" : "the draft review, scores and questions"}, and the chat</li>` : ""}
+      ${f.worktree ? `<li>the review worktree <code>${esc(f.worktree.split("/").pop())}</code></li>` : ""}
+      ${f.fix_runs.length ? `<li>${plural(f.fix_runs.length, "fix run")} (shown as no longer needed on the Runs page)</li>` : ""}
+    </ul>
+    <p class="muted small">The old review is moved to an archive folder, not deleted. Nothing on GitHub changes${f.posted ? " (the review you posted stays there)" : ""}.</p>
+    ${fixes}
+    <p class="row"><button class="btn primary" id="fr-go"${f.working ? " disabled" : ""}>Start fresh</button>${f.working ? '<span class="muted small">The AI is still working; wait for it to finish.</span>' : ""}<span class="muted small" id="fr-msg"></span></p></div>`;
+  const go = $("#fr-go");
+  if (go) go.onclick = async () => {
+    const pick = ($('input[name="fr-fixes"]:checked') || { value: "keep" }).value;
+    if (!confirm(pick === "stash" ? `Start #${n} fresh and put ${plural(files, "fixed file")} aside in a git stash?` : `Start #${n} fresh${files ? `, keeping the ${plural(files, "fixed file")}` : ""}?`)) return;
+    go.disabled = true; go.textContent = "Clearing…";
+    const r = await save("pr_start_fresh", { repo: state.repo, n, fixes: pick });
+    if (!r.ok) { go.disabled = false; go.textContent = "Start fresh"; $("#fr-msg").innerHTML = `<span class="td-err">${fmtWhy(r.why || "Not done.")}</span>`; return; }
+    closeDrawer();
+    toastText(r.stashed.length ? "Started fresh; the fixes are in a git stash" : "Started fresh");
+    state.prFresh = true; route();
+  };
+}
 function wireReview(root) {
+  fillModels(root); wireAttach(root);
+  const fr = $("[data-rv-fresh]", root);
+  if (fr) fr.onclick = () => { const m = /^#review\/(yours\/)?(\d+)/.exec(location.hash); if (m) startFresh(+m[2], !!m[1]); };
   if (/^#review\/(yours\/)?\d+\/diff$/.test(location.hash)) return wireDiff(root);
   const d = state.pr, n = d && d.number;
   clearTimeout(rvPoll);
   $$("[data-rv-refresh]", root).forEach(b => b.onclick = () => { state.prFresh = true; if (n) api("prs", { fresh: "1" }).then(() => route({ soft: true })); else route(); });
+  if (!/^#review\/(yours\/)?\d+/.test(location.hash)) wireReviewList(root);
   if (!n || !/^#review\/(yours\/)?\d+/.test(location.hash)) return;
   const act = async (what, extra, btn, label) => {
     if (btn) { btn.disabled = true; btn.textContent = label || "Working…"; }
@@ -2527,14 +3264,31 @@ function wireReview(root) {
   };
   const msgs = $("#rv-msgs", root);
   if (msgs) msgs.scrollTop = msgs.scrollHeight;
-  $$("[data-rv-start]", root).forEach(b => b.onclick = () => withFocus(b, "Try the review again", "The AI starts the review over in a fresh session.", "Start review", focus => act("pr_start", { focus }, b, "Setting up the worktree…")));
+  $$("[data-rv-start]", root).forEach(b => b.onclick = () => withFocus(b, "Try the review again", "The AI starts the review over in a fresh session.", "Start review", (focus, model, attachments) => act("pr_start", { focus, model, attachments }, b, "Setting up the worktree…")));
   $$("[data-rv-update]", root).forEach(b => b.onclick = () => act("pr_update", {}, b, "Pulling…"));
-  $$("[data-rv-rerun]", root).forEach(b => b.onclick = () => withFocus(b, "Re-run the review", "The AI reviews this pull request again from the top and rewrites the summary, its scores and the comments. Your own scores and answers are kept.", "Re-run review", focus => act("pr_start", { focus }, b, "Starting…")));
+  $$("[data-rv-rerun]", root).forEach(b => b.onclick = () => withFocus(b, "Re-run the review", "The AI reviews this pull request again from the top and rewrites the summary, its scores and the comments. Your own scores and answers are kept.", "Re-run review", (focus, model, attachments) => act("pr_start", { focus, model, attachments }, b, "Starting…")));
   $$("[data-rv-close]", root).forEach(b => b.onclick = () => confirm("Remove this review's worktree? The chat and draft are kept.") && act("pr_close", {}, b));
   const send = $("[data-rv-ask]", root), box = $("#rv-text", root);
   if (send) send.onclick = () => box.value.trim() && act("pr_ask", { text: box.value }, send, "Sending…");
   if (box) box.onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send.click(); };
-  $$("[data-rv-discuss]", root).forEach(b => b.onclick = e => { e.preventDefault(); const q = (d.draft.questions || []).find(x => x.id === b.dataset.rvDiscuss); box.value = `About ${q.id} (“${q.ask}”): `; box.focus(); });
+  const fixBtn = $("[data-rv-fix]", root);
+  if (fixBtn) fixBtn.onclick = () => {
+    if (!box.value.trim()) { box.focus(); box.placeholder = "Say what to fix, e.g. \"do what you suggested for the null check\""; return; }
+    if (confirm(`Start a fix run on ${fixBtn.dataset.rvFix}? It edits files there and leaves the changes uncommitted.`)) act("pr_chat_fix", { text: box.value }, fixBtn, "Starting…");
+  };
+  state.rvQOpen = state.rvQOpen || {}; const qOpen = state.rvQOpen[n] = state.rvQOpen[n] || new Set();
+  $$("[data-qd]", root).forEach(det => {
+    const id = det.dataset.qd, ta = $(".rvq-reply textarea", det), ans = $(".rv-q textarea", det);
+    det.addEventListener("toggle", () => { det.open ? qOpen.add(id) : qOpen.delete(id); });
+    const ask = $("[data-rvq-ask]", det); if (ask) ask.onclick = () => ta.value.trim() ? act("pr_ask", { text: ta.value, q: id }, ask, "Sending…") : ta.focus();
+    if (ta) ta.onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) ask.click(); };
+    const settle = $("[data-rvq-settle]", det); if (settle) settle.onclick = async () => {
+      const a = ans.value.trim(); if (!a) { ans.focus(); ans.placeholder = "Write your answer first"; return; }
+      clearTimeout(rvTimer); await save("pr_draft", { repo: state.repo, n, draft: rvDraft(root) });
+      act("pr_ask", { text: `My answer: ${a}\n\nSettle this question with it, and bring any comment it decides in line.`, q: id }, settle, "Settling…");
+    };
+    $$("[data-rvq-mark]", det).forEach(b => b.onclick = async () => { $(".rv-q", det).dataset.status = b.dataset.rvqMark; clearTimeout(rvTimer); const r = await save("pr_draft", { repo: state.repo, n, draft: rvDraft(root) }); if (!r.ok) alert(r.why || "Not saved."); route({ soft: true }); });
+  });
   const CAP = 66;  // comments show three lines until you click into them
   const grow = t => { t.style.height = "auto"; const full = t.scrollHeight + 2, cap = t.closest(".rv-c, .rv-reply") && document.activeElement !== t;
     t.style.height = (cap ? Math.min(full, CAP) : full) + "px"; t.classList.toggle("clipped", cap && full > CAP); };
@@ -2553,16 +3307,16 @@ function wireReview(root) {
     if (o.available === false) return alert(o.why);
     openDrawer(`Post to #${n}?`, `<div class="readable"><p><b>${esc(EVENT_SAY[o.event] || o.event)}</b> · ${plural(o.comments.length, "comment")} on lines${o.in_body ? ` · ${o.in_body} in the summary` : ""}</p>
       <div class="md box pad">${md(o.body || "_No summary._")}</div>
-      ${o.comments.map(c => `<div class="box pad mt"><code>${esc(c.path)}:${c.line}</code><div class="md">${md(c.body)}</div></div>`).join("")}
+      ${o.comments.map(c => `<div class="box pad mt"><code>${esc(c.path)}:${c.start_line ? `${c.start_line}–` : ""}${c.line}${c.side === "LEFT" ? " (old)" : ""}</code><div class="md">${md(c.body)}</div></div>`).join("")}
       <p class="mt"><button class="btn primary" id="rv-post-go">Post to GitHub</button> <span class="muted small">as you, on commit ${esc(o.commit_id.slice(0, 7))}</span></p></div>`);
     $("#rv-post-go").onclick = async e => { if (!confirm("Post this review to GitHub now?")) return; const r = await act("pr_post", {}, e.target, "Posting…"); if (r.ok) closeDrawer(); };
   });
   wireTriage(root, n, act);
-  if ($("[data-rv-working], [data-fx-working]", root)) rvPoll = setTimeout(() => { if (/^#review\/(yours\/)?\d+/.test(location.hash) && !document.activeElement.closest(".rv-send, .rv-t, .rv-card textarea")) route({ soft: true }); }, $("[data-rv-working]", root) ? 4000 : 8000);
+  if ($("[data-rv-working], [data-fx-working]", root)) rvPoll = setTimeout(() => { if (/^#review\/(yours\/)?\d+/.test(location.hash) && !document.activeElement.closest(".rv-send, .rv-t, .rv-card textarea, .rvq-reply")) route({ soft: true }); }, $("[data-rv-working]", root) ? 4000 : 8000);
 }
 
 function wireTriage(root, n, act) {
-  $$("[data-tr-start]", root).forEach(b => b.onclick = () => withFocus(b, "Read the comments", "The AI reads the comments it hasn't scored yet. With instructions, it reads every open comment again with them.", "Read the comments", focus => act("pr_triage", { focus }, b, "Reading…")));
+  $$("[data-tr-start]", root).forEach(b => b.onclick = () => withFocus(b, "Read the comments", "The AI reads the comments it hasn't scored yet. With instructions, it reads every open comment again with them.", "Read the comments", (focus, model, attachments) => act("pr_triage", { focus, model, attachments }, b, "Reading…")));
   $$("[data-fx-rm]", root).forEach(b => b.onclick = () => act("pr_fixlist", { remove: b.dataset.fxRm }, b, "…"));
   const fixAll = b => async () => {
     const w = state.pr.fix_where || {}, k = $$("[data-fx-rm]", root).length;
@@ -2572,10 +3326,11 @@ function wireTriage(root, n, act) {
     act("pr_fixall", {}, b, "Starting…");
   };
   const saved = $("#rv-saved", root);
-  const decisions = () => Object.fromEntries($$(".rv-t", root).map(c => [c.dataset.t, { decision: ($(".seg .pill.on", c) || { dataset: {} }).dataset.dec || null, reply: $("textarea", c) ? $("textarea", c).value : undefined }]));
+  const decisions = () => Object.fromEntries($$(".rv-t", root).map(c => [c.dataset.t, { decision: ($(".seg .pill.on", c) || { dataset: {} }).dataset.dec || null, reply: $("textarea[data-reply]", c) ? $("textarea[data-reply]", c).value : undefined, note: $("textarea[data-note]", c) ? $("textarea[data-note]", c).value : undefined }]));
   const persist = (rerender) => { clearTimeout(rvTimer); if (saved) saved.textContent = "…"; rvTimer = setTimeout(async () => { const r = await save("pr_decide", { repo: state.repo, n, decisions: decisions() }); if (saved) saved.textContent = r.ok ? "saved" : (r.why || "not saved"); if (rerender) route({ soft: true }); }, rerender ? 0 : 700); };
-  $$(".rv-t .seg .pill", root).forEach(b => b.onclick = () => { const c = b.closest(".rv-t"), on = b.classList.contains("on"); $$(".seg .pill", c).forEach(x => x.classList.remove("on")); if (!on) b.classList.add("on"); const ta = $("textarea", c); if (ta) ta.value = ""; persist(true); });
-  $$(".rv-t [data-reason]", root).forEach(b => b.onclick = () => { const c = b.closest(".rv-t"); $("textarea", c).value = state.trReasons[c.dataset.t][+b.dataset.reason]; $$("[data-reason]", c).forEach(x => x.classList.toggle("on", x === b)); persist(); });
+  $$(".rv-t .seg .pill", root).forEach(b => b.onclick = () => { const c = b.closest(".rv-t"), on = b.classList.contains("on"); $$(".seg .pill", c).forEach(x => x.classList.remove("on")); if (!on) b.classList.add("on"); const ta = $("textarea[data-reply]", c); if (ta) ta.value = ""; persist(true); });
+  $$(".rv-t [data-note-open]", root).forEach(b => b.onclick = () => { const w = b.closest(".rv-note"), ta = $("textarea[data-note]", w); b.remove(); w.classList.add("on"); ta.hidden = false; ta.focus(); });
+  $$(".rv-t [data-reason]", root).forEach(b => b.onclick = () => { const c = b.closest(".rv-t"); $("textarea[data-reply]", c).value = state.trReasons[c.dataset.t][+b.dataset.reason]; $$("[data-reason]", c).forEach(x => x.classList.toggle("on", x === b)); persist(); });
   $$(".rv-t textarea", root).forEach(t => t.addEventListener("input", () => persist()));
   $$("[data-fx-all]", root).forEach(b => b.onclick = fixAll(b));
   $$("[data-tr-preview]", root).forEach(b => b.onclick = async () => {
@@ -2593,7 +3348,10 @@ function wireTriage(root, n, act) {
    under them and you go back and forth. All local: nothing goes to GitHub. */
 const DF_ICON = { added: ["+", "add"], deleted: ["−", "del"], renamed: ["→", "ren"], modified: ["•", "mod"] };
 const rowKey = l => l.new != null ? `R${l.new}` : `L${l.old}`;
-const keyLabel = (a, b) => a === b ? `line ${a}` : `lines ${a} to ${b}`;
+/* Row keys (R131 new side, L88 old side) as people say them: "line 131", "lines 413–415", "old line 88" */
+const keyOne = k => /^[LR]\d+$/.test(k || "") ? `${k[0] === "L" ? "old " : ""}${k.slice(1)}` : String(k);
+const keyLabel = (a, b) => a === b ? `${/^L/.test(a || "") ? "old line " + a.slice(1) : "line " + keyOne(a)}`
+  : a && b && a[0] === b[0] && /^[LR]\d+$/.test(a) && /^[LR]\d+$/.test(b) ? `${a[0] === "L" ? "old lines" : "lines"} ${a.slice(1)}–${b.slice(1)}` : `lines ${keyOne(a)} to ${keyOne(b)}`;
 let dfPoll = null;
 
 async function diffPage(n, mine) {
@@ -2610,12 +3368,15 @@ async function diffPage(n, mine) {
   const keep = state.dfOpen && state.dfOpen.n === n;
   const open = new Set(keep ? state.dfOpen.paths : d.files.filter((f, i) => total <= 3000 || i < 3 || byFile[f.path]).map(f => f.path));
   state.dfOpen = { n, paths: [...open], shut: keep ? state.dfOpen.shut : [], filter: keep ? state.dfOpen.filter : "" };
-  const files = d.files.map((f, i) => diffFile(f, i, byFile[f.path] || [], open.has(f.path))).join("");
+  const draft = (state.pr.draft || {}).comments || [], cByFile = {};
+  draft.filter(c => c.path && c.line && !c.dropped).forEach(c => (cByFile[c.path] = cByFile[c.path] || []).push(c));
+  state.dfCanComment = !mine && rv.status && rv.status !== "new" && !rv.posted && !rv.pr_state;
+  const files = d.files.map((f, i) => diffFile(f, i, byFile[f.path] || [], open.has(f.path), cByFile[f.path] || [])).join("");
   return `${header}<div class="df">
     <aside class="df-side"><div class="df-filter"><input type="search" id="df-filter" placeholder="Filter files…" value="${esc(state.dfOpen.filter)}" aria-label="Filter files"></div>
       <div class="df-sum">${plural(d.files.length, "file")} · <span class="add">+${n_(adds)}</span> <span class="del">−${n_(dels)}</span></div>
       <div class="df-tree" id="df-tree">${diffTree(d.files, byFile)}</div></aside>
-    <div class="df-main"><p class="muted small df-note">Drag down the line numbers, or click one and shift-click another, to ask the AI about those lines. Its answers stay on this computer: nothing is posted to GitHub.</p>${files || empty("No changes", "This pull request doesn't change any file.")}</div></div>`;
+    <div class="df-main"><p class="muted small df-note">Drag down the line numbers, or click one and shift-click another, to pick lines. ${state.dfCanComment ? "Add a review comment on them (posted to GitHub with your review, as a comment or a request for changes) or ask the AI about them (stays on this computer)." : mine ? "Ask the AI about them: its answers stay on this computer." : "Ask the AI about them (stays on this computer). Start the review on the Review tab to add comments that are posted to GitHub."}</p>${files || empty("No changes", "This pull request doesn't change any file.")}</div></div>`;
 }
 const n_ = v => Number(v || 0).toLocaleString();
 
@@ -2680,16 +3441,53 @@ function hlLine(text, lang, st) {
   return out;
 }
 
-function diffFile(f, i, threads, open) {
+/* The lines a comment on your PR is about: GitHub's diff hunk for it (old and new line numbers, the commented
+   lines marked), else the lines read from the PR's head. */
+function rvCode(t) {
+  const lang = t.path ? hlLang(t.path) : null, st = {}, end = t.line, start = t.start_line && t.start_line <= t.line ? t.start_line : t.line;
+  let rows = [];
+  if (t.hunk) {
+    const L = t.hunk.split("\n"), m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(L[0] || "");
+    if (!m) return "";
+    let o = +m[1], nw = +m[2];
+    for (const l of L.slice(1)) {
+      if (l[0] === "\\") continue;  // "\ No newline at end of file"
+      const s = l[0] === "+" || l[0] === "-" ? l[0] : " ";
+      rows.push({ o: s === "+" ? null : o, n: s === "-" ? null : nw, s, html: hlLine(l.slice(1), lang, st) });
+      if (s !== "+") o++; if (s !== "-") nw++;
+    }
+    const at = r => (t.side === "LEFT" ? r.o : r.n);
+    rows.forEach(r => { r.hit = at(r) != null && at(r) >= start && at(r) <= end; });
+    if (!rows.some(r => r.hit)) rows.slice(-Math.min(rows.length, end - start + 1 || 1)).forEach(r => { r.hit = true; });  // the hunk ends on the commented line
+    const first = rows.findIndex(r => r.hit);
+    rows = rows.slice(Math.max(0, first - 3));
+  } else if (t.code) {
+    rows = t.code.lines.map((x, k) => { const n = t.code.from + k; return { o: null, n, s: " ", html: hlLine(x, lang, st), hit: n >= t.code.start && n <= t.code.line }; });
+  } else return "";
+  const where = `${start !== end ? `lines ${start}–${end}` : `line ${end}`}${t.side === "LEFT" ? " (old side)" : ""}`;
+  return `<div class="rv-code"><div class="rv-code-h">${icon("docs")}<code title="${esc(t.path)}">${esc(t.path)}</code><span class="muted small">${where}${t.outdated ? " · outdated: the code has changed since" : ""}${!t.hunk ? " · at the PR's head" : ""}</span></div>
+    <div class="rv-code-b"><table class="df-t">${rows.map(r => `<tr class="df-l ${r.s === "+" ? "add" : r.s === "-" ? "del" : ""}${r.hit ? " hit" : ""}">${t.hunk ? `<td class="df-n">${r.o ?? ""}</td>` : ""}<td class="df-n">${r.n ?? ""}</td><td class="df-s">${r.s === " " ? "" : r.s}</td><td class="df-c">${r.html || " "}</td></tr>`).join("")}</table></div></div>`;
+}
+
+/* A review comment on its lines in the Diff tab: what will be posted with the review */
+function diffComment(c) {
+  const sev = SEV_SAY[sevKey(c.severity)] || "";
+  return `<div class="th rc${c.include === false ? " off" : ""}" data-rc="${esc(c.id)}"><div class="th-h"><span class="th-lines">${icon("review")}Review comment${c.start_line && c.start_line !== c.line ? ` · lines ${c.start_line}–${c.line}` : ""}</span>${sev ? tagHtml(sev, sevKey(c.severity) === "blocker" ? "bad" : sevKey(c.severity) === "major" ? "warn" : "") : ""}${c.origin === "you" ? tagHtml("Yours", "on") : tagHtml("AI draft", "")}${c.include === false ? tagHtml("left out", "") : ""}<span class="grow"></span>
+    <a class="small" href="#review/${state.pr.number}">Edit in Review</a>${c.origin === "you" ? `<button class="btn small" data-rc-rm>Remove</button>` : ""}</div><div class="th-text md">${md(c.body)}</div><div class="muted small">Posted to GitHub with your review.</div></div>`;
+}
+const SEV_SAY = { blocker: "Blocker", major: "Major", minor: "Minor", nit: "Nitpick" };
+function diffFile(f, i, threads, open, cmts) {
   const [g, cls] = DF_ICON[f.status] || DF_ICON.modified;
   const keys = new Set(f.hunks.flatMap(h => h.lines.map(rowKey)));
   const at = {}, loose = [];
   threads.forEach(t => t.outdated || !keys.has(t.end) ? loose.push(t) : (at[t.end] = at[t.end] || []).push(t));
   const lang = hlLang(f.path);
+  const cAt = {};
+  (cmts || []).forEach(c => { const k = (c.side === "LEFT" ? "L" : "R") + c.line; (cAt[k] = cAt[k] || []).push(c); });
   let st = { block: null };  // block comments carry over within a hunk
   const row = l => {
     const k = rowKey(l);
-    return `<tr class="df-l ${l.t === "+" ? "add" : l.t === "-" ? "del" : ""}" data-k="${k}"><td class="df-n" data-df-pick>${l.old ?? ""}</td><td class="df-n" data-df-pick>${l.new ?? ""}<button class="df-plus" data-df-pick tabindex="-1" aria-label="Ask the AI about this line">+</button></td><td class="df-s">${l.t === " " ? "" : l.t}</td><td class="df-c">${hlLine(l.text, lang, st) || " "}</td></tr>${(at[k] || []).map(t => `<tr class="df-trow"><td colspan="4">${diffThread(t)}</td></tr>`).join("")}`;
+    return `<tr class="df-l ${l.t === "+" ? "add" : l.t === "-" ? "del" : ""}" data-k="${k}"><td class="df-n" data-df-pick>${l.old ?? ""}</td><td class="df-n" data-df-pick>${l.new ?? ""}<button class="df-plus" data-df-pick tabindex="-1" aria-label="Ask the AI about this line">+</button></td><td class="df-s">${l.t === " " ? "" : l.t}</td><td class="df-c">${hlLine(l.text, lang, st) || " "}</td></tr>${(cAt[k] || []).map(c => `<tr class="df-trow"><td colspan="4">${diffComment(c)}</td></tr>`).join("")}${(at[k] || []).map(t => `<tr class="df-trow"><td colspan="4">${diffThread(t)}</td></tr>`).join("")}`;
   };
   const body = f.binary ? `<p class="muted small df-pad">Binary file: no lines to show.</p>` : f.too_big ? `<p class="muted small df-pad">This file's diff is too big to show here (${n_(f.additions)} added, ${n_(f.deletions)} removed).</p>`
     : `<table class="df-t" data-path="${esc(f.path)}"><colgroup><col class="c-n"><col class="c-n"><col class="c-s"><col></colgroup><tbody>${f.hunks.map(h => { st = { block: null }; return `<tr class="df-h"><td colspan="2"></td><td colspan="2">${esc(h.header)}</td></tr>${h.lines.map(row).join("")}`; }).join("")}</tbody></table>`;
@@ -2745,18 +3543,33 @@ function wireDiff(root) {
     const rows = range(), first = rows[0].dataset.k, last = rows[rows.length - 1].dataset.k;
     const tr = document.createElement("tr");
     tr.className = "df-compose";
-    tr.innerHTML = `<td colspan="4"><div class="th th-ask"><div class="th-h"><span class="th-lines">${icon("review")}Ask about ${esc(keyLabel(first, last))}</span></div><textarea rows="4" placeholder="What does this do? Is it safe when the list is empty? Why was the label removed?"></textarea><div class="df-reply"><span class="muted small grow">Stays on this computer: nothing goes to GitHub. ⌘↵ to ask.</span><button class="btn small" data-df-cancel>Cancel</button><button class="btn primary small" data-df-ask>Ask AI</button></div></div></td>`;
+    const can = state.dfCanComment;
+    tr.innerHTML = `<td colspan="4"><div class="th th-ask"><div class="th-h"><span class="th-lines">${icon("review")}${esc(keyLabel(first, last).replace(/^./, c => c.toUpperCase()))}</span>${can ? `<span class="seg df-mode" role="tablist"><button class="pill on" data-df-mode="comment">Review comment</button><button class="pill" data-df-mode="ask">Ask AI</button></span>` : ""}</div>
+      <textarea rows="4" placeholder="${can ? "Your comment for the author: what, why, and the fix" : "What does this do? Is it safe when the list is empty? Why was the label removed?"}"></textarea>
+      <div class="df-reply">${can ? `<select class="df-sev" aria-label="Severity">${[["", "No label"], ["blocker", "Blocker"], ["major", "Major"], ["minor", "Minor"], ["nit", "Nitpick"]].map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select>` : ""}<span class="muted small grow df-hint">${can ? "Posted to GitHub with your review (Comment or Request changes, picked when you post). ⌘↵ to add." : "Stays on this computer: nothing goes to GitHub. ⌘↵ to ask."}</span><button class="btn small" data-df-cancel>Cancel</button><button class="btn primary small" data-df-go>${can ? "Add review comment" : "Ask AI"}</button></div></div></td>`;
     rows[rows.length - 1].after(tr);
     const ta = $("textarea", tr); ta.focus();
     const cancel = () => { sel = null; clear(); tr.remove(); };
-    ta.onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) $("[data-df-ask]", tr).click(); if (e.key === "Escape") cancel(); };
+    let mode = state.dfCanComment ? "comment" : "ask";
+    const go = $("[data-df-go]", tr), hint = $(".df-hint", tr), sev = $(".df-sev", tr);
+    $$("[data-df-mode]", tr).forEach(b => b.onclick = () => {
+      mode = b.dataset.dfMode; $$("[data-df-mode]", tr).forEach(x => x.classList.toggle("on", x === b));
+      go.textContent = mode === "comment" ? "Add review comment" : "Ask AI"; if (sev) sev.hidden = mode !== "comment";
+      ta.placeholder = mode === "comment" ? "Your comment for the author: what, why, and the fix" : "What does this do? Is it safe when the list is empty? Why was the label removed?";
+      hint.textContent = mode === "comment" ? "Posted to GitHub with your review (Comment or Request changes, picked when you post). ⌘↵ to add." : "Stays on this computer: nothing goes to GitHub. ⌘↵ to ask.";
+      ta.focus();
+    });
+    ta.onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) go.click(); if (e.key === "Escape") cancel(); };
     $("[data-df-cancel]", tr).onclick = cancel;
-    $("[data-df-ask]", tr).onclick = async e => {
+    go.onclick = async () => {
       if (!ta.value.trim()) return ta.focus();
-      e.target.disabled = true; e.target.textContent = "Asking…";
-      const r = await save("pr_diff_ask", { repo: state.repo, n, text: ta.value, path: sel.table.dataset.path, start: first, end: last });
-      if (!r.ok) { e.target.disabled = false; e.target.textContent = "Ask AI"; return alert(String(r.why || "Couldn't ask.").replace(/`/g, "")); }
-      sel = null; refresh();
+      const label = go.textContent; go.disabled = true; go.textContent = mode === "comment" ? "Adding…" : "Asking…";
+      const r = mode === "comment"
+        ? await save("pr_comment_add", { repo: state.repo, n, path: sel.table.dataset.path, start: first, end: last, body: ta.value, severity: sev ? sev.value : "" })
+        : await save("pr_diff_ask", { repo: state.repo, n, text: ta.value, path: sel.table.dataset.path, start: first, end: last });
+      if (!r.ok) { go.disabled = false; go.textContent = label; return alert(String(r.why || "That didn't work.").replace(/`/g, "")); }
+      sel = null;
+      refresh();
     };
   };
   $$("[data-df-pick]", root).forEach(el => el.addEventListener("mousedown", e => {
@@ -2775,6 +3588,12 @@ function wireDiff(root) {
   document.removeEventListener("mouseup", state.dfUp || (() => {}));
   state.dfUp = up; document.addEventListener("mouseup", up);
 
+  $$("[data-rc] [data-rc-rm]", root).forEach(b => b.onclick = async () => {
+    if (!confirm("Remove this comment from your review?")) return;
+    const r = await save("pr_comment_remove", { repo: state.repo, n, id: b.closest("[data-rc]").dataset.rc });
+    if (!r.ok) return alert(String(r.why || "That didn't work."));
+    refresh();
+  });
   $$(".th[data-th]", root).forEach(box => {
     const id = box.dataset.th;
     $$("[data-th-act]", box).forEach(b => b.onclick = async () => {
@@ -2812,66 +3631,683 @@ function lfgReplies(r) {
     ${(r.recent || []).length ? `<div class="box mt">${table(r.recent, [{ k: "ts", label: "When", html: x => `<span class="nowrap">${ago(x.ts)}</span>` }, { k: "detail", label: "Why not", html: why }], { filter: false })}</div>` : ""}`, "last 30 days");
 }
 
-PAGES.integrations = integrationsPage;
+PAGES.integrations = async () => {
+  const [cfg, unlocked] = await Promise.all([api("settings"), isUnlocked()]);
+  state.settings = Object.assign(state.settings || {}, { cfg, unlocked });
+  return `${head("Integrations", "Feature packs and the tools LFG works with. Everything installs locally, and every external write asks first.")}
+    ${unlocked ? "" : `<div class="callout">Read-only. To change anything, run <code>lfg ui</code> in your own terminal; it opens this page unlocked.</div>`}
+    <span class="save-msg" id="int-msg"></span>
+    <div class="section">${tabs("integrations", [
+      ["packs", "Feature packs", null, () => '<div id="int-box"><div class="loading">Checking each integration…</div></div>'],
+      ["connect", window.connectionsTitle || "Tools & connections", null, () => '<div id="conn-box"><div class="loading">Checking connections…</div></div>'],
+    ])}</div>`;
+};
 
 /* Todos: one list across every project, each todo to do, in progress, cancelled or done. A todo becomes a Linear
    ticket only from its Create Linear ticket button, after you confirm the exact text; it is then tagged with the
-   issue's id, linked to Linear. */
+   issue's id, linked to Linear. Click a row and its sheet slides in: the todo, and for a Linear ticket everything
+   Linear has on it, each field changed in place from a picker. */
 const TD_SAY = { todo: "To do", in_progress: "In progress", cancelled: "Cancelled", done: "Done" };
+const TD_TYPE = { todo: "unstarted", in_progress: "started", done: "completed", cancelled: "canceled" };
+const TD_TABS = [["active", "Active", ["in_progress", "todo"]], ["done", "Done", ["done"]], ["cancelled", "Cancelled", ["cancelled"]], ["all", "All", ["in_progress", "todo", "done", "cancelled"]]];
+const PRIO = [[0, "No priority"], [1, "Urgent"], [2, "High"], [3, "Medium"], [4, "Low"]];
+const ESTIMATES = [0, 1, 2, 3, 5, 8, 13, 21];
+const ST_ORDER = ["triage", "backlog", "unstarted", "started", "completed", "canceled", "duplicate"];
 let tdPoll = null;
-PAGES.todos = async () => {
+
+/* Linear's own little marks: the state circle, the priority bars, a person's initials. */
+function stIcon(type, name) {
+  const review = type === "started" && /review|qa/i.test(name || "");
+  const c = { backlog: "var(--faint)", unstarted: "var(--muted)", triage: "#f2994a", started: review ? "var(--green)" : "#f2c94c", completed: "#5e6ad2", canceled: "var(--faint)", duplicate: "var(--faint)" }[type] || "var(--muted)";
+  const ring = dash => `<circle cx="7" cy="7" r="5.6" fill="none" stroke="${c}" stroke-width="1.5"${dash ? ' stroke-dasharray="1.6 1.7"' : ""}/>`;
+  const inner = { started: `${ring()}<circle cx="7" cy="7" r="2" fill="none" stroke="${c}" stroke-width="4" stroke-dasharray="${(review ? .75 : .5) * 12.57} 13" transform="rotate(-90 7 7)"/>`,
+    completed: `<circle cx="7" cy="7" r="6.4" fill="${c}"/><path d="M4.3 7.3l1.8 1.8 3.6-3.9" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`,
+    canceled: `<circle cx="7" cy="7" r="6.4" fill="${c}"/><path d="M5 5l4 4M9 5l-4 4" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/>`,
+    triage: `${ring()}<path d="M4.6 7h4.8M7.6 5.2 9.4 7 7.6 8.8" fill="none" stroke="${c}" stroke-width="1.3" stroke-linecap="round"/>`,
+    backlog: ring(true) }[type === "duplicate" ? "canceled" : type] || ring();
+  return `<svg class="st-ico" viewBox="0 0 14 14" aria-hidden="true">${inner}</svg>`;
+}
+function prIcon(p) {
+  if (p === 1) return `<svg class="pr-ico" viewBox="0 0 14 14" aria-hidden="true"><rect x="1" y="1" width="12" height="12" rx="3" fill="#f2994a"/><path d="M7 3.8v4M7 10.2v.1" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>`;
+  if (!p) return `<svg class="pr-ico" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 7h2M6 7h2M10 7h2" stroke="var(--muted)" stroke-width="1.5" stroke-linecap="round"/></svg>`;
+  const on = { 2: 3, 3: 2, 4: 1 }[p];
+  return `<svg class="pr-ico" viewBox="0 0 14 14" aria-hidden="true">${[[1.5, 8, 4], [5.5, 5, 7], [9.5, 2, 10]].map(([x, y, h], k) => `<rect x="${x}" y="${y}" width="3" height="${h}" rx="1" fill="var(--text-2)"${k < on ? "" : ' opacity=".28"'}/>`).join("")}</svg>`;
+}
+function avatar(name, cls = "av") {
+  if (!name) return `<span class="${cls} none" title="Unassigned"><svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.8" fill="none" stroke="var(--faint)" stroke-width="1.3" stroke-dasharray="1.6 1.6"/></svg></span>`;
+  let h = 0; for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  const ini = name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(w => w[0]).join("").toUpperCase();
+  return `<span class="${cls}" style="--av:${h}" title="${esc(name)}">${esc(ini)}</span>`;
+}
+const tdShort = ts => { const d = new Date(ts); if (isNaN(d)) return ""; const s = (Date.now() - d) / 1000;
+  return s < 3600 ? `${Math.max(1, Math.round(s / 60))}m` : s < 86400 ? `${Math.round(s / 3600)}h` : d.toLocaleDateString(undefined, { month: "short", day: "numeric" }); };
+
+/* A change sent to Linear shows at once; it stays shown until Linear's copy agrees (or two minutes pass). */
+function tdIssue(t) {
+  const i = t.ticket && t.ticket.issue;
+  if (!i) return null;
+  const out = Object.assign({}, i), P = state.tdPend || {};
+  for (const kind of ["state", "priority", "estimate", "assignee", "labels"]) {
+    const p = P[t.id + ":" + kind]; if (!p) continue;
+    const field = { state: "status", priority: "priority", estimate: "estimate", assignee: "assignee", labels: "labels" }[kind];
+    const settled = !t.ticket.writes.some(w => w.kind === kind) && !t.ticket.reading && Date.now() - p.at > 8000;
+    const same = kind === "assignee" && p.v === "me" ? settled && !!i.assignee
+      : JSON.stringify(kind === "labels" ? [...(i.labels || [])].sort() : i[field] ?? null) === JSON.stringify(kind === "labels" ? [...p.v].sort() : p.v);
+    if (same || Date.now() - p.at > 120000 || t.ticket.error) { delete P[t.id + ":" + kind]; continue; }
+    out[field] = p.v === "me" && kind === "assignee" ? "me" : p.v;
+    if (kind === "state") out.status_type = (tdTeam(t).statuses.find(s => s.name === p.v) || {}).type || out.status_type;
+    out.pending = Object.assign(out.pending || {}, { [kind]: true });
+  }
+  return out;
+}
+const tdTeam = t => ((state.todos.linear || {}).teams || {})[((t.linear || {}).key || "").split("-")[0]] || { statuses: [], labels: [] };
+const tdLabelColor = (t, name) => ((tdTeam(t).labels || []).find(l => l.name === name) || {}).color || "var(--faint)";
+const tdSaving = (t, kind) => !!(t.ticket && t.ticket.writes.some(w => w.kind === kind)) || !!((state.tdPend || {})[t.id + ":" + kind]);
+
+PAGES.todos = async arg => {
+  if (arg) { state.tdOpenNext = arg; history.replaceState(null, "", "#todos"); }
   const d = await api("todos");
   if (d.available === false) return unavailable(d);
-  state.todos = d;
-  const of = st => d.todos.filter(t => t.status === st);
-  const lin = t => t.linear && t.linear.key ? `<a class="tg on td-lin" href="${esc(t.linear.url)}" target="_blank" rel="noopener noreferrer" title="Open ${esc(t.linear.key)} in Linear${t.linear.project ? ` · ${esc(t.linear.project)}` : ""}${t.linear.assignee ? ` · ${esc(t.linear.assignee === "me" ? "you" : t.linear.assignee)}` : ""}">${esc(t.linear.key)} ↗</a>`
-    : t.linear_job ? `<span class="tg td-lin" data-td-creating><span class="spin"></span>Creating Linear ticket…</span>`
-    : t.linear_error ? `<span class="td-err small" title="${esc(t.linear_error)}">Linear ticket not created: ${fmtWhy(t.linear_error)}</span>` : "";
-  const row = t => `<div class="td st-${t.status}" data-td="${esc(t.id)}">
-      <select class="td-st" data-td-status aria-label="Status">${d.statuses.map(k => `<option value="${k}"${k === t.status ? " selected" : ""}>${TD_SAY[k]}</option>`).join("")}</select>
-      <div class="grow td-main"><div class="td-text" contenteditable="plaintext-only" spellcheck="true" data-td-text>${esc(t.text)}</div>
-        <div class="td-m">${lin(t)}${t.repo ? `<span class="tag">${icon("folder")}${esc(repoName(t.repo))}</span>` : ""}<span class="td-when">${ago(t.status_at || t.created)}</span>${t.notes ? `<span class="muted small" title="${esc(t.notes)}">· notes</span>` : ""}</div></div>
-      <span class="td-a">${t.linear && t.linear.key || t.linear_job ? "" : `<button class="btn small" data-td-linear>${t.linear_error ? "Try again" : "Create Linear ticket"}</button>`}<button class="icon-btn" data-td-more title="Notes and more" aria-label="Notes and more">⋯</button></span></div>`;
-  const group = (st, open) => { const xs = of(st); if (!xs.length) return ""; const body = `<div class="box td-list">${xs.map(row).join("")}</div>`;
-    return open ? section(TD_SAY[st], body, `<span class="tag">${xs.length}</span>`) : `<details class="td-fold"><summary>${TD_SAY[st]} <span class="tag">${xs.length}</span></summary>${body}</details>`; };
-  const active = d.counts.todo + d.counts.in_progress;
-  return `${head("Todos", "Things to do, across all your projects. Make any of them a Linear ticket when it needs one.")}
+  state.todos = d; state.tdPend = state.tdPend || {};
+  const tab = TD_TABS.find(x => x[0] === state.tdTab) || TD_TABS[0], repo = state.tdRepo || "";
+  const mine = d.todos.filter(t => !repo || t.repo === repo);
+  const count = sts => mine.filter(t => sts.includes(t.status)).length;
+  const groups = tab[2].map(st => [st, mine.filter(t => t.status === st)]).filter(([, xs]) => xs.length);
+  const tabs = `<div class="tabs td-tabs" role="tablist">${TD_TABS.map(([k, label, sts]) => `<button class="tab${k === tab[0] ? " on" : ""}" role="tab" aria-selected="${k === tab[0]}" data-td-tab="${k}">${label}<span class="n">${count(sts)}</span></button>`).join("")}</div>`;
+  const filter = `<button class="btn small td-filter${repo ? " on" : ""}" data-td-repo>${icon("folder")}${repo ? esc(repoName(repo)) : "All projects"}${icon("chev")}</button>`;
+  const body = groups.length ? groups.map(([st, xs]) => `<div class="tdg"><span class="tdg-ico">${stIcon(TD_TYPE[st])}</span>${TD_SAY[st]}<span class="tdg-n">${xs.length}</span></div>${xs.map(tdRow).join("")}`).join("")
+    : `<div class="td-empty">${tab[0] === "active" ? "Nothing to do. Add one above; it's tagged with the project you're in." : `No ${tab[1].toLowerCase()} todos${repo ? " in this project" : ""}.`}</div>`;
+  return `${head("Todos", "Things to do, across all your projects. Click one to see everything about it; make it a Linear ticket when it needs one.")}
     <form class="td-add" data-td-add><span class="td-add-ico">${icon("plus")}</span><input type="text" id="td-new" placeholder="Add a todo and press Enter" maxlength="300" autocomplete="off"><button class="btn primary">Add</button></form>
-    ${group("in_progress", true)}${group("todo", true)}${active ? "" : `<div class="box">${empty("Nothing to do", "Add one above. It's tagged with the project you're in.")}</div>`}
-    ${group("done", false)}${group("cancelled", false)}`;
+    <div class="td-bar">${tabs}<span class="grow"></span>${filter}</div>
+    <div class="box tdl">${body}</div>`;
 };
+function tdRow(t) {
+  const i = tdIssue(t), lin = t.linear && t.linear.key, k = t.ticket;
+  const stType = i ? i.status_type : TD_TYPE[t.status], stName = i ? i.status : TD_SAY[t.status];
+  const labels = i ? (i.labels || []) : [], n = k ? (k.comments || []).length : 0;
+  const busy = k && (k.writes.length || (i && i.pending)) ? `<span class="tdr-busy" title="Saving to Linear"><span class="spin"></span></span>` : "";
+  const status = t.linear_job ? `<span class="tg" data-td-creating><span class="spin"></span>Creating Linear ticket…</span>`
+    : t.linear_error ? `<span class="tdr-err" title="${esc(t.linear_error)}">Linear ticket not created</span>` : "";
+  return `<div class="tdr st-${t.status}${state.tdSel === t.id ? " sel" : ""}" data-td="${esc(t.id)}" tabindex="0" role="button" aria-label="${esc(t.text)}">
+    <button class="tdr-st" data-td-st title="Status: ${esc(stName || "")}" aria-label="Status: ${esc(stName || "")}">${stIcon(stType, stName)}</button>
+    <span class="tdr-t">${esc(t.text)}</span>${t.notes && !lin ? `<span class="tdr-note" title="Has notes">${icon("docs")}</span>` : ""}
+    <span class="tdr-m">${status}${busy}
+      ${labels.slice(0, 2).map(l => `<span class="lbl"><i style="background:${esc(tdLabelColor(t, l))}"></i>${esc(l)}</span>`).join("")}${labels.length > 2 ? `<span class="lbl more" title="${esc(labels.slice(2).join(", "))}">+${labels.length - 2}</span>` : ""}
+      ${n ? `<span class="tdr-c" title="${n} comment${n === 1 ? "" : "s"}">${icon("review")}${n}</span>` : ""}
+      ${i && i.estimate != null ? `<span class="tdr-est" title="Estimate">${esc(String(i.estimate))}</span>` : ""}
+      ${i && i.priority ? `<span class="tdr-p" title="Priority: ${esc(PRIO[i.priority][1])}">${prIcon(i.priority)}</span>` : ""}
+      ${lin ? `<span class="tdr-key">${esc(t.linear.key)}</span>` : ""}
+      ${t.repo ? `<span class="tdr-repo">${esc(repoName(t.repo))}</span>` : ""}
+      ${i ? avatar(i.assignee === "me" ? "me" : i.assignee) : ""}
+      <span class="tdr-when" title="${esc(new Date(t.status_at || t.created).toLocaleString())}">${tdShort(t.status_at || t.created)}</span></span></div>`;
+}
 
 function wireTodos(root) {
   const d = state.todos;
   clearTimeout(tdPoll);
   if (!d || !d.todos) return;
   const byId = Object.fromEntries(d.todos.map(t => [t.id, t]));
-  const act = async (what, body) => { const r = await save(what, body); if (!r.ok) alert(String(r.why || "That didn't work.").replace(/`/g, "")); return r; };
-  const reload = () => route({ soft: true });
   const form = $("[data-td-add]", root);
-  if (form) form.onsubmit = async e => { e.preventDefault(); const i = $("#td-new", root); if (!i.value.trim()) return; const r = await act("todo_add", { text: i.value, repo: state.repo }); if (r.ok) { i.value = ""; await reload(); const n = $("#td-new"); if (n) n.focus(); } };
-  $$(".td", root).forEach(el => {
+  if (form) form.onsubmit = async e => { e.preventDefault(); const i = $("#td-new", root); if (!i.value.trim()) return; const r = await tdAct("todo_add", { text: i.value, repo: state.repo }); if (r.ok) { i.value = ""; if (!["active", "all"].includes(state.tdTab || "active")) state.tdTab = "active"; await tdReload(); const n = $("#td-new"); if (n) n.focus(); } };
+  $$("[data-td-tab]", root).forEach(b => b.onclick = () => { state.tdTab = b.dataset.tdTab; tdReload(); });
+  const rf = $("[data-td-repo]", root);
+  if (rf) rf.onclick = () => {
+    const repos = [...new Set(d.todos.map(t => t.repo).filter(Boolean))];
+    tdPick(rf, { items: [{ v: "", label: "All projects", on: !state.tdRepo }].concat(repos.map(r => ({ v: r, label: repoName(r), html: icon("folder"), on: state.tdRepo === r }))), search: repos.length > 6, onPick: v => { state.tdRepo = v; tdReload(); } });
+  };
+  $$(".tdr", root).forEach(el => {
     const t = byId[el.dataset.td];
-    const st = $("[data-td-status]", el); if (st) st.onchange = async () => { await act("todo_update", { id: t.id, status: st.value }); reload(); };
-    const tx = $("[data-td-text]", el);
-    if (tx) {
-      tx.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); tx.blur(); } if (e.key === "Escape") { tx.textContent = t.text; tx.blur(); } };
-      tx.onblur = async () => { const v = tx.textContent.replace(/\s+/g, " ").trim(); if (v === t.text) return; if (!v) { tx.textContent = t.text; return; } const r = await act("todo_update", { id: t.id, text: v }); if (r.ok) t.text = v; else tx.textContent = t.text; };
-    }
-    const ln = $("[data-td-linear]", el); if (ln) ln.onclick = () => todoToLinear(t, d.linear);
-    const more = $("[data-td-more]", el); if (more) more.onclick = () => todoMore(t);
+    el.onclick = e => { if (!e.target.closest("button, a")) tdOpen(t.id); };
+    el.onkeydown = e => { if ((e.key === "Enter" || e.key === " ") && e.target === el) { e.preventDefault(); tdOpen(t.id); } };
+    $("[data-td-st]", el).onclick = e => { e.stopPropagation(); tdStatusPick(t, e.currentTarget); };
   });
-  if ($("[data-td-creating]", root)) tdPoll = setTimeout(() => { if ((location.hash.slice(1) || "").split("/")[0] === "todos" && !document.activeElement.closest(".td-main, .td-add, #drawer")) reload(); }, 4000);
+  if (state.tdOpenNext) { const id = state.tdOpenNext; state.tdOpenNext = null; if (byId[id]) tdOpen(id); }
+  if (tdSheetOpen()) { const t = byId[state.tdSel]; if (!t) closeDrawer(); else if (!$("#drawer-body").contains(document.activeElement) || !document.activeElement.matches("textarea, input")) { if (!$(".tdp")) tdPaintSheet(t); } }
+  const working = $("[data-td-creating]", root) || d.todos.some(t => t.ticket && (t.ticket.reading || t.ticket.writes.length)) || Object.keys(state.tdPend || {}).length;
+  if (working) tdPoll = setTimeout(function again() {
+    if ((location.hash.slice(1) || "").split("/")[0] !== "todos") return;
+    if ($(".tdp") || document.activeElement.closest(".td-add") || (tdSheetOpen() && document.activeElement.matches("#drawer-body textarea, #drawer-body input"))) { tdPoll = setTimeout(again, 3000); return; }  // you're typing or picking
+    tdReload();
+  }, 4000);
+}
+const tdReload = () => route({ soft: true });
+async function tdAct(what, body) {
+  const r = await save(what, body);
+  if (!r.ok) alert(String(r.why || "That didn't work.").replace(/`/g, ""));
+  return r;
+}
+async function tdSet(t, kind, value, parent) {
+  const r = await tdAct("todo_linear_set", { id: t.id, kind, value, parent });
+  if (r.ok && kind !== "comment") { state.tdPend[t.id + ":" + kind] = { v: value, at: Date.now() }; if (kind === "state") toastText(`Status → ${value}`); }
+  await tdReload();
+  return r;
 }
 
-function todoMore(t) {
-  openDrawer("Todo", `<div class="readable td-sheet"><label>Todo<input type="text" id="td-t" maxlength="300" value="${esc(t.text)}"></label>
-    <label>Status<select id="td-s">${Object.entries(TD_SAY).map(([k, v]) => `<option value="${k}"${k === t.status ? " selected" : ""}>${v}</option>`).join("")}</select></label>
-    <label>Notes<textarea id="td-n" rows="6" placeholder="Anything worth keeping with it">${esc(t.notes || "")}</textarea></label>
-    <p class="muted small">${t.repo ? `From ${esc(repoName(t.repo))} · ` : ""}added ${ago(t.created)}${t.linear && t.linear.key ? ` · Linear <a href="${esc(t.linear.url)}" target="_blank" rel="noopener noreferrer">${esc(t.linear.key)} ↗</a>` : ""}</p>
-    <p class="row"><button class="btn primary" id="td-save">Save</button><span class="grow"></span><button class="btn small bad" id="td-del">Delete</button></p></div>`);
-  $("#td-save").onclick = async () => { const r = await save("todo_update", { id: t.id, text: $("#td-t").value, notes: $("#td-n").value, status: $("#td-s").value }); if (!r.ok) return alert(String(r.why || "Not saved.")); closeDrawer(); route({ soft: true }); };
-  $("#td-del").onclick = async () => { if (!confirm(`Delete this todo?\n\n${t.text}${t.linear && t.linear.key ? `\n\n(${t.linear.key} stays in Linear.)` : ""}`)) return; const r = await save("todo_delete", { id: t.id }); if (!r.ok) return alert(String(r.why || "Not deleted.")); closeDrawer(); route({ soft: true }); };
+/* The status picker, from the row or the sheet: a ticket's team's own states, else the todo's four. */
+function tdStatusPick(t, anchor) {
+  const team = tdTeam(t), i = tdIssue(t);
+  if (t.linear && t.linear.key && i && team.statuses.length) {
+    const items = ST_ORDER.flatMap(ty => team.statuses.filter(s => s.type === ty)).map(s => ({ v: s.name, label: s.name, html: stIcon(s.type, s.name), on: s.name === i.status }));
+    return tdPick(anchor, { items, search: true, placeholder: "Change status…", onPick: v => v !== i.status && tdSet(t, "state", v) });
+  }
+  tdPick(anchor, { items: ["todo", "in_progress", "done", "cancelled"].map(k => ({ v: k, label: TD_SAY[k], html: stIcon(TD_TYPE[k]), on: k === t.status })),
+    onPick: async v => { if (v === t.status) return; const r = await tdAct("todo_update", { id: t.id, status: v }); if (r.ok) toastText(`Moved to ${TD_SAY[v]}`); tdReload(); } });
+}
+
+/* A small menu under a button: type to find, ↑↓ and Enter to pick, Escape to close. With multi, ticks are kept
+   until Done or a click outside, then handed over at once (one change, not one per tick). */
+function tdPick(anchor, o) {
+  if (anchor.dataset.tdpShut) return;  // this click closed its own menu
+  const old = $(".tdp"); if (old) old.dispatchEvent(new Event("tdp-close"));
+  const m = document.createElement("div");
+  m.className = "tdp"; m.setAttribute("role", "dialog");
+  m.innerHTML = `${o.search ? `<input class="tdp-q" type="text" placeholder="${esc(o.placeholder || "Find…")}" autocomplete="off" aria-label="Find">` : ""}<div class="tdp-list" role="listbox"${o.multi ? ' aria-multiselectable="true"' : ""}></div>${o.multi ? '<div class="tdp-foot"><span class="tdp-count"></span><button class="btn small primary" data-tdp-done>Done</button></div>' : ""}`;
+  document.body.append(m);
+  const on = new Set(o.items.filter(x => x.on).map(x => x.v)), start = [...on].sort().join("\n");
+  const list = $(".tdp-list", m), q = $(".tdp-q", m);
+  let shown = [], cur = 0;
+  const paint = () => {
+    const f = q ? q.value.trim().toLowerCase() : "";
+    shown = o.items.filter(x => !f || x.label.toLowerCase().includes(f));
+    let g = null;
+    list.innerHTML = shown.map((x, k) => { const head = x.group !== undefined && x.group !== g ? `<div class="tdp-g">${esc(x.group || "Labels")}${x.single ? " · one of" : ""}</div>` : ""; g = x.group;
+      return `${head}<button type="button" class="tdp-i${k === cur ? " cur" : ""}${on.has(x.v) ? " on" : ""}" role="option" aria-selected="${on.has(x.v)}" data-k="${k}">${o.multi ? `<span class="tdp-box">${on.has(x.v) ? "✓" : ""}</span>` : ""}${x.html ? `<span class="tdp-ic">${x.html}</span>` : ""}<span class="tdp-l">${esc(x.label)}</span>${!o.multi && on.has(x.v) ? '<span class="tdp-ck">✓</span>' : ""}${x.hint ? `<span class="tdp-h">${esc(x.hint)}</span>` : ""}</button>`; }).join("") || '<div class="tdp-none">No matches</div>';
+    const c = $(".tdp-count", m); if (c) c.textContent = on.size ? `${on.size} selected` : "None selected";
+    const el = $(".tdp-i.cur", list); if (el) el.scrollIntoView({ block: "nearest" });
+  };
+  const place = () => {
+    const r = anchor.getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
+    m.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 8)) + "px";
+    m.style.top = (r.bottom + 4 + h > innerHeight - 8 && r.top - 4 - h > 8 ? r.top - 4 - h : r.bottom + 4) + "px";
+  };
+  const close = apply => {
+    m.remove(); document.removeEventListener("mousedown", outside, true); removeEventListener("resize", gone); anchor.focus({ preventScroll: true });
+    if (apply && o.multi && [...on].sort().join("\n") !== start) o.onDone([...on]);
+  };
+  const choose = x => {
+    if (!x) return;
+    if (!o.multi) { close(false); o.onPick(x.v); return; }
+    if (on.has(x.v)) on.delete(x.v);
+    else { if (x.single) o.items.filter(y => y.group === x.group && y !== x).forEach(y => on.delete(y.v)); on.add(x.v); }
+    paint();
+  };
+  const outside = e => { if (m.contains(e.target)) return; if (anchor.contains(e.target)) { anchor.dataset.tdpShut = "1"; setTimeout(() => delete anchor.dataset.tdpShut, 400); } close(true); };
+  const gone = () => close(false);
+  list.onclick = e => { const b = e.target.closest(".tdp-i"); if (b) { cur = +b.dataset.k; choose(shown[cur]); } };
+  list.onmousemove = e => { const b = e.target.closest(".tdp-i"); if (b && +b.dataset.k !== cur) { $$(".tdp-i.cur", list).forEach(x => x.classList.remove("cur")); cur = +b.dataset.k; b.classList.add("cur"); } };
+  m.onkeydown = e => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(o.multi); }
+    else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); cur = (cur + (e.key === "ArrowDown" ? 1 : -1) + shown.length) % Math.max(1, shown.length); paint(); }
+    else if (e.key === "Enter") { e.preventDefault(); if (e.target.matches("[data-tdp-done]")) close(true); else choose(shown[cur]); }
+  };
+  if (q) q.oninput = () => { cur = 0; paint(); };
+  const done = $("[data-tdp-done]", m); if (done) done.onclick = () => close(true);
+  m.addEventListener("tdp-close", () => close(true));
+  cur = Math.max(0, o.items.findIndex(x => on.has(x.v)));
+  paint(); place();
+  setTimeout(() => { document.addEventListener("mousedown", outside, true); addEventListener("resize", gone); }, 0);
+  (q || $(".tdp-i", list) || m).focus();
+}
+
+/* The sheet: the todo on the left (title, notes, Linear's description and comments), its properties on the right. */
+const tdSheetOpen = () => !$("#drawer").hidden && !!$("#drawer-body [data-tds]");
+function tdOpen(id) {
+  const t = (state.todos.todos || []).find(x => x.id === id); if (!t) return;
+  state.tdSel = id;
+  $$(".tdr.sel").forEach(x => x.classList.remove("sel")); const row = $(`.tdr[data-td="${CSS.escape(id)}"]`); if (row) row.classList.add("sel");
+  openDrawer(t.linear && t.linear.key ? t.linear.key : "Todo", "");
+  $("#drawer").classList.add("td-x");
+  tdPaintSheet(t);
+  if (t.ticket && !((state.todos.linear || {}).users || []).length) api("linear_options").catch(() => null);  // the people list, for Assignee
+}
+function tdPaintSheet(t) {
+  const body = $("#drawer-body"), y = body.scrollTop;
+  body.innerHTML = tdSheet(t);
+  body.scrollTop = y;
+  mountTables(body);
+  tdWireSheet(t);
+}
+function tdSheet(t) {
+  const k = t.ticket, i = tdIssue(t), lin = t.linear && t.linear.key, draft = (state.tdDraft = state.tdDraft || {})[t.id] || {};
+  const spin = kind => tdSaving(t, kind) ? '<span class="spin" title="Saving to Linear"></span>' : "";
+  const prop = (label, html, kind) => `<div class="tdp-row"><span class="tdp-k">${label}</span>${kind ? `<button class="tdp-v" data-p="${kind}">${html}${spin(kind)}</button>` : `<span class="tdp-ro">${html}</span>`}</div>`;
+  const stType = i ? i.status_type : TD_TYPE[t.status], stName = i ? i.status : TD_SAY[t.status];
+  const users = (state.todos.linear || {}).users || [];
+  const people = c => `${avatar(c.author, "av sm")}<b>${esc(c.author)}</b><span class="muted small" title="${esc(new Date(c.created).toLocaleString())}">${ago(c.created)}${c.edited ? " · edited" : ""}${c.resolved ? " · resolved" : ""}</span>`;
+  const byParent = {}; ((k && k.comments) || []).forEach(c => (byParent[c.parent || ""] = byParent[c.parent || ""] || []).push(c));
+  const cmt = c => `<div class="tdc${c.resolved ? " resolved" : ""}"><div class="tdc-h">${people(c)}</div>${c.quote ? `<blockquote class="tk-q">${esc(c.quote)}</blockquote>` : ""}<div class="md">${md(c.body)}</div>
+    ${(byParent[c.id] || []).map(r => `<div class="tdc reply"><div class="tdc-h">${people(r)}</div><div class="md">${md(r.body)}</div></div>`).join("")}
+    <div class="tdc-reply" data-tk-reply="${esc(c.id)}"><button class="linkish" data-tk-reply-open>Reply</button></div></div>`;
+  const rel = (i && i.relations) || {}, ws = ((i && i.url) || (t.linear && t.linear.url) || "").split("/")[3] || "";
+  const relHtml = [["Blocked by", rel.blockedBy], ["Blocks", rel.blocks], ["Related", rel.relatedTo]].filter(([, xs]) => xs && xs.length)
+    .map(([l, xs]) => prop(l, xs.map(x => `<a class="tdr-key" href="https://linear.app/${esc(ws)}/issue/${esc(x)}" target="_blank" rel="noopener noreferrer">${esc(x)}</a>`).join(" "))).join("");
+  const sameText = i && (i.description || "").trim() === (t.notes || "").trim();
+  const main = `<div class="tds-main">
+    <textarea class="tds-title" data-tds-title rows="1" maxlength="300" aria-label="Title">${esc(t.text)}</textarea>
+    ${i && i.title && i.title !== t.text ? `<p class="muted small tds-sub">Title in Linear: ${esc(i.title)}</p>` : ""}
+    ${k && k.error ? `<div class="callout bad small">${fmtWhy(k.error)}</div>` : ""}
+    ${i && i.description ? `<div class="tds-sec"><h4>Description <span>from Linear</span></h4><div class="md tds-desc">${md(i.description)}</div></div>` : ""}
+    ${sameText && t.notes ? "" : `<div class="tds-sec"><h4>Notes${lin ? " <span>only here, not in Linear</span>" : ""}</h4><textarea class="tds-notes" data-tds-notes rows="3" placeholder="Add notes…">${esc(t.notes || "")}</textarea></div>`}
+    ${lin ? `<div class="tds-sec"><h4>Comments <span>${(k && k.comments || []).length || ""}</span></h4>
+      ${i ? `${(byParent[""] || []).map(cmt).join("") || '<p class="muted small">No comments yet.</p>'}
+      <div class="tdc-new"><textarea rows="2" data-tk-new placeholder="Leave a comment… (Markdown, @name to mention)">${esc(draft.comment || "")}</textarea><div class="row"><span class="muted small">⌘↵ to send</span><button class="btn small primary" data-tk-send>Comment</button></div></div>`
+      : `<p class="muted small">${k && k.reading ? '<span class="spin"></span> Reading the ticket from Linear…' : "Not read from Linear yet."}</p>`}</div>`
+    : t.linear_job ? `<div class="tds-cta"><span class="spin"></span> Creating the Linear ticket…</div>`
+    : `<div class="tds-cta"><div><b>Make it a Linear ticket</b><p class="muted small">You check the title and description and pick the team, project and assignee first.${t.linear_error ? ` Last try: ${fmtWhy(t.linear_error)}` : ""}</p></div><button class="btn primary" data-td-linear>${t.linear_error ? "Try again" : "Create Linear ticket"}</button></div>`}
+  </div>`;
+  const labels = i ? (i.labels || []) : [];
+  const side = `<aside class="tds-side">
+    <div class="tds-props">
+    ${prop("Status", `${stIcon(stType, stName)}<span>${esc(stName || "")}</span>`, "state")}
+    ${i ? `${prop("Priority", `${prIcon(i.priority || 0)}<span>${esc(PRIO[i.priority || 0][1])}</span>`, "priority")}
+      ${prop("Assignee", `${avatar(i.assignee)}<span>${i.assignee ? esc(i.assignee === "me" ? "Me" : i.assignee) : "Unassigned"}</span>`, "assignee")}
+      ${prop("Estimate", i.estimate != null ? `<span class="tdp-est">${esc(String(i.estimate))}</span><span>${i.estimate === 1 ? "point" : "points"}</span>` : '<span class="muted">No estimate</span>', "estimate")}
+      <div class="tdp-row top"><span class="tdp-k">Labels</span><div class="tdp-labels" >${labels.map(l => `<span class="lbl"><i style="background:${esc(tdLabelColor(t, l))}"></i>${esc(l)}</span>`).join("")}<button class="tdp-add" data-p="labels" title="Change labels">${labels.length ? "Edit" : "+ Add label"}</button>${spin("labels")}</div></div>
+      ${prop("Project", i.project ? `${icon("box")}<span>${esc(i.project)}</span>` : '<span class="muted">None</span>')}
+      ${i.milestone ? prop("Milestone", esc(i.milestone)) : ""}
+      ${i.due ? prop("Due", esc(i.due)) : ""}
+      ${i.cycle ? prop("Cycle", "In the current cycle") : ""}
+      ${relHtml}` : ""}
+    ${prop("Repo", t.repo ? `${icon("folder")}<span>${esc(repoName(t.repo))}</span>` : '<span class="muted">None</span>')}
+    </div>
+    ${i && i.branch ? `<div class="tds-branch"><span class="tdp-k">Branch</span><code id="tk-br-${esc(t.id)}" title="${esc(i.branch)}">${esc(i.branch)}</code><span class="row"><button class="btn small" data-copy="tk-br-${esc(t.id)}">Copy name</button><code class="sr" id="tk-co-${esc(t.id)}">git checkout -b ${esc(i.branch)}</code><button class="btn small" data-copy="tk-co-${esc(t.id)}" title="git checkout -b ${esc(i.branch)}">Copy checkout</button></span></div>` : ""}
+    <div class="tds-foot">
+      ${lin ? `<a class="btn small" href="${esc((i && i.url) || t.linear.url)}" target="_blank" rel="noopener noreferrer">Open in Linear ↗</a><button class="btn small" data-tk-refresh${k && k.reading ? " disabled" : ""}>${k && k.reading ? '<span class="spin"></span> Reading…' : "Refresh"}</button>` : ""}
+      <p class="muted small">${lin && k && k.synced_at ? `From Linear ${ago(new Date(k.synced_at * 1000).toISOString())}. ` : ""}${i && i.creator ? `Created by ${esc(i.creator)} ${ago(i.created)}` : `Added ${ago(t.created)}`}${i ? `, updated ${ago(i.updated)}` : ""}.</p>
+      <button class="linkish bad" data-td-del>Delete todo</button>
+    </div>
+  </aside>`;
+  return `<div class="tds" data-tds="${esc(t.id)}">${main}${side}</div>`;
+}
+function tdWireSheet(t) {
+  const p = $("#drawer-body"), i = tdIssue(t), team = tdTeam(t);
+  const grow = ta => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; };
+  const title = $("[data-tds-title]", p);
+  grow(title); title.oninput = () => grow(title);
+  title.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); title.blur(); } if (e.key === "Escape") { e.stopPropagation(); title.value = t.text; title.blur(); } };
+  title.onblur = async () => { const v = title.value.replace(/\s+/g, " ").trim(); if (!v) { title.value = t.text; return; } if (v === t.text) return; const r = await tdAct("todo_update", { id: t.id, text: v }); if (r.ok) { t.text = v; toastText("Saved"); tdReload(); } else title.value = t.text; };
+  const notes = $("[data-tds-notes]", p);
+  if (notes) { grow(notes); notes.oninput = () => grow(notes); notes.onblur = async () => { if (notes.value === (t.notes || "")) return; const r = await tdAct("todo_update", { id: t.id, notes: notes.value }); if (r.ok) { t.notes = notes.value; toastText("Notes saved"); } }; }
+  const btn = kind => $(`[data-p="${kind}"]`, p);
+  btn("state").onclick = e => tdStatusPick(t, e.currentTarget);
+  if (i) {
+    btn("priority").onclick = e => tdPick(e.currentTarget, { items: PRIO.map(([v, l]) => ({ v, label: l, html: prIcon(v), on: v === (i.priority || 0) })), onPick: v => v !== (i.priority || 0) && tdSet(t, "priority", v) });
+    btn("estimate").onclick = e => tdPick(e.currentTarget, { items: [{ v: null, label: "No estimate", on: i.estimate == null }].concat((ESTIMATES.includes(i.estimate) || i.estimate == null ? ESTIMATES : ESTIMATES.concat([i.estimate]).sort((a, b) => a - b)).map(v => ({ v, label: `${v} point${v === 1 ? "" : "s"}`, html: `<span class="tdp-est">${v}</span>`, on: v === i.estimate }))), onPick: v => v !== i.estimate && tdSet(t, "estimate", v) });
+    btn("assignee").onclick = e => {
+      const users = (state.todos.linear || {}).users || [];
+      const items = [{ v: null, label: "Unassigned", html: avatar(""), on: !i.assignee }, { v: "me", label: "Assign to me", html: avatar("Me"), on: i.assignee === "me" }]
+        .concat((i.assignee && i.assignee !== "me" && !users.includes(i.assignee) ? [i.assignee] : []).concat(users).map(u => ({ v: u, label: u, html: avatar(u), on: u === i.assignee })));
+      tdPick(e.currentTarget, { items, search: true, placeholder: users.length ? "Assign to…" : "Assign to… (people still loading)", onPick: v => v !== i.assignee && tdSet(t, "assignee", v) });
+    };
+    btn("labels").onclick = e => {
+      if (!team.labels.length) { toastText("Reading the team's labels…"); tdAct("todo_linear_refresh", { id: t.id, team: 1 }).then(tdReload); return; }
+      const have = new Set(i.labels || []), groups = [...new Set(team.labels.map(l => l.group || ""))].sort((a, b) => (a ? 1 : 0) - (b ? 1 : 0) || a.localeCompare(b));
+      const items = groups.flatMap(g => team.labels.filter(l => (l.group || "") === g).sort((a, b) => a.name.localeCompare(b.name))
+        .map(l => ({ v: l.name, label: l.name, group: g, single: l.single, html: `<i class="lbl-dot" style="background:${esc(l.color || "#888")}"></i>`, on: have.has(l.name) })));
+      tdPick(e.currentTarget, { items, multi: true, search: true, placeholder: "Find a label…", onDone: v => tdSet(t, "labels", v) });
+    };
+  }
+  const ln = $("[data-td-linear]", p); if (ln) ln.onclick = () => { const lin = state.todos.linear; closeDrawer(); todoToLinear(t, lin); };
+  const ref = $("[data-tk-refresh]", p); if (ref) ref.onclick = async () => { ref.disabled = true; await tdAct("todo_linear_refresh", { id: t.id, team: 1 }); tdReload(); };
+  $("[data-td-del]", p).onclick = async () => { if (!confirm(`Delete this todo?\n\n${t.text}${t.linear && t.linear.key ? `\n\n(${t.linear.key} stays in Linear.)` : ""}`)) return; const r = await tdAct("todo_delete", { id: t.id }); if (r.ok) { closeDrawer(); tdReload(); } };
+  const box = $("[data-tk-new]", p), send = $("[data-tk-send]", p);
+  if (box) {
+    grow(box);
+    box.oninput = () => { grow(box); (state.tdDraft[t.id] = state.tdDraft[t.id] || {}).comment = box.value; };
+    box.onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send.click(); } };
+    send.onclick = async () => { if (!box.value.trim()) return box.focus(); send.disabled = true; send.textContent = "Sending…"; const r = await tdSet(t, "comment", box.value); if (r.ok) { state.tdDraft[t.id].comment = ""; toastText("Comment sent to Linear"); } else { send.disabled = false; send.textContent = "Comment"; } };
+  }
+  $$("[data-tk-reply]", p).forEach(w => { $("[data-tk-reply-open]", w).onclick = () => {
+    w.innerHTML = `<textarea rows="2" placeholder="Reply…"></textarea><div class="row"><span class="muted small">⌘↵ to send</span><button class="btn small">Cancel</button><button class="btn small primary">Reply</button></div>`;
+    const ta = $("textarea", w), [no, go] = $$("button", w); ta.focus();
+    ta.onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) go.click(); if (e.key === "Escape") { e.stopPropagation(); no.click(); } };
+    no.onclick = () => tdPaintSheet(t);
+    go.onclick = async () => { if (!ta.value.trim()) return ta.focus(); go.disabled = true; go.textContent = "Sending…"; const r = await tdSet(t, "comment", ta.value, w.dataset.tkReply); if (r.ok) toastText("Reply sent to Linear"); else { go.disabled = false; go.textContent = "Reply"; } };
+  }; });
+}
+
+const IN_ICON = { claude: "sessions", conflicts: "conflicts", review: "review", mine: "branch", runs: "runs", todos: "todos", failed: "issues", waiting: "chev" };
+const IN_TONE = { bad: "Needs a fix", warn: "Your move", ok: "Ready", on: "In progress" };
+let inPoll = null;
+PAGES.inbox = async () => {
+  const [d, ib] = await Promise.all([api("desktop_overview"), api("inbox").catch(() => ({ items: [], count: 0 }))]);
+  state.inbox = d;
+  state.inboxItems = (ib.items || []).filter(x => x.section !== "waiting" && (x.tone === "bad" || x.tone === "warn"));
+  const repos = d.repos || [], t = d.totals || {};
+  if (!repos.length) {
+    return `${head("Overview", "Every repo and branch LFG knows, with what needs you first.")}
+      <div class="box">${empty("No projects yet", "Run <code>lfg enable</code> in a repo, or turn LFG on in <a href=\"#settings/claudecode\">Settings → Claude Code</a>.")}</div>`;
+  }
+  const tile = (k, v, s) => `<div class="stat"><div class="k">${k}</div><div class="v">${v || 0}</div>${s ? `<div class="s">${s}</div>` : ""}</div>`;
+  const need = state.inboxItems;
+  const needs = need.length ? `<div class="box ov-needs">${need.slice(0, 6).map((x, i) => `<button class="ov-need" data-ov-need="${i}">
+      <span class="in-dot ${x.tone}"></span><span class="grow"><b>${esc(x.title)}</b><span>${esc(x.why)}</span></span>
+      ${x.repo_name ? `<span class="muted small">${esc(x.repo_name)}</span>` : ""}${icon("chev")}</button>`).join("")}
+      ${need.length > 6 ? `<p class="muted small ov-more">and ${need.length - 6} more</p>` : ""}</div>` : "";
+  const what = b => {
+    const c = b.counts || {}, bits = [];
+    if (c.sessions) bits.push(plural(c.sessions, "session"));
+    if (c.prs) bits.push(plural(c.prs, "PR"));
+    if (c.runs) bits.push(plural(c.runs, "run"));
+    if (c.worktrees) bits.push(plural(c.worktrees, "worktree"));
+    return bits.join(" · ") || "Nothing yet";
+  };
+  const card = (r, b, i) => `<button class="ov-branch tone-${b.tone || "quiet"}" data-ov-repo="${esc(r.id)}" data-ov-i="${i}" title="Open ${esc(b.branch || "this work")}">
+      <span class="ov-branch-name">${icon("branch")}<b>${esc(b.branch || "No branch recorded")}</b>${b.branch === r.branch ? '<span class="ov-here">checked out</span>' : ""}</span>
+      <span class="ov-branch-meta"><span class="st"><span class="dot ${b.tone}"></span>${esc(b.status)}</span><span>${esc(what(b))}</span>${(b.issue_keys || []).slice(0, 2).map(k => `<span class="work-key">${esc(k)}</span>`).join("")}</span>
+    </button>`;
+  return `${head("Overview", "Every repo and branch LFG knows, with what needs you first.")}
+    <div class="cols u-tiles">
+      ${tile("Needs you", need.length, need.length ? "below" : "all clear")}
+      ${tile("Repos", t.repos)}
+      ${tile("Branches", t.branches, t.worktrees ? plural(t.worktrees, "worktree") : "")}
+      ${tile("Pull requests", t.prs, t.failing ? `${t.failing} failing` : "")}
+    </div>
+    ${needs}
+    ${repos.map(r => `<section class="section ov-repo">
+      <div class="ov-repo-h"><button class="ov-repo-name" data-ov-repo-open="${esc(r.id)}" title="Switch to ${esc(r.name)}">${icon("folder")}${esc(r.name)}</button>
+        <span class="muted small">${r.branch ? `on ${esc(r.branch)}` : ""}</span><span class="grow"></span>
+        ${window.__LFG_DESKTOP__ ? `<button class="linkish" data-ov-new="${esc(r.id)}" title="Open ${esc(r.name)} in its own tab (⌘T)">Open in new tab</button>` : ""}</div>
+      <div class="ov-grid">${r.branches.map((b, i) => card(r, b, i)).join("")}</div>
+    </section>`).join("")}`;
+};
+function wireInbox(root) {
+  const d = state.inbox;
+  if (!d) return;
+  const goRepo = async (rid, href, branch) => {
+    const tabRepo = (window.__LFG_DESKTOP_WORKSPACE__ || {}).repo;
+    if (tabRepo && rid && rid !== tabRepo && window.openWorkspaceDialog) return window.openWorkspaceDialog(rid, branch || "");  // that repo's own tab
+    if (rid && rid !== state.repo && state.repos.some(r => r.id === rid)) {
+      state.repo = rid; localStorage.setItem("lfg.repo", rid);
+      const sel = $("#repo"); if (sel) sel.value = rid;
+      state.navSess = []; await loadBranches(); loadNavSessions();
+    }
+    if (branch !== undefined) {
+      const sel = $("#branch");
+      if (sel && [...sel.options].some(o => o.value === branch)) { state.branch = branch; localStorage.setItem(branchPref(), branch); sel.value = branch; }
+    }
+    if (href) { if (location.hash === href) route(); else location.hash = href; }
+  };
+  $$("[data-ov-need]", root).forEach(b => b.onclick = () => inboxGo(state.inboxItems[+b.dataset.ovNeed]));
+  $$("[data-ov-repo-open]", root).forEach(b => b.onclick = () => goRepo(b.dataset.ovRepoOpen, "#sessions"));
+  $$("[data-ov-new]", root).forEach(b => b.onclick = () => window.openWorkspaceDialog && window.openWorkspaceDialog(b.dataset.ovNew, ""));
+  $$("[data-ov-i]", root).forEach(b => b.onclick = () => {
+    const repo = (d.repos || []).find(r => r.id === b.dataset.ovRepo);
+    const it = repo && repo.branches[+b.dataset.ovI];
+    if (!it) return;
+    // The most useful place for this branch: a session waiting on you, else its latest session, its PR, its run.
+    const waiting = (it.sessions || []).find(x => x.state === "needs-you");
+    const pick = waiting || (it.sessions || [])[0] || (it.prs || [])[0] || (it.runs || [])[0];
+    goRepo(repo.id, pick ? pick.href : "#runs", it.branch);
+  });
+}
+async function inboxGo(x) {
+  if (!x.href) { if (x.url) window.open(x.url, "_blank", "noopener,noreferrer"); return; }
+  if (x.repo && x.repo !== state.repo && state.repos.some(r => r.id === x.repo)) {
+    state.repo = x.repo; localStorage.setItem("lfg.repo", x.repo);
+    const sel = $("#repo"); if (sel) sel.value = x.repo;
+    state.navSess = []; await loadBranches(); loadNavSessions();
+  }
+  if (location.hash !== x.href) location.hash = x.href; else route();
+}
+function paintInboxCount(n) {
+  state.inCount = n;
+  const b = $("#nav-inbox-n"); if (b) { b.hidden = !n; b.textContent = n > 99 ? "99+" : String(n || ""); }
+}
+async function pollInbox() {
+  try { const d = await api("inbox", { count: "1" }); if (d && typeof d.count === "number") paintInboxCount(d.count); } catch (e) { /* the next try */ }
+}
+
+/* Resolve conflicts: every checkout of this project stopped on conflicts (a merge, rebase, cherry-pick or revert),
+   and your pull requests GitHub can't merge. One file at a time, only the conflicting parts, both sides next to each
+   other, each with a plain summary from the AI and what keeping one side, the other or both would do. Saving writes
+   the file; you stage and commit (the page gives the command). */
+let cfPoll = null;
+PAGES.conflicts = async arg => {
+  if (arg) return conflictPage(arg);
+  const d = await api("conflicts");
+  if (d.available === false) return unavailable(d);
+  state.cfList = d;
+  const kind = k => ({ merge: "Merge", rebase: "Rebase", "cherry-pick": "Cherry-pick", revert: "Revert" })[k] || "Conflicts";
+  const co = c => `<a class="cf-co" href="#conflicts/${esc(c.id)}"><span class="cf-ic">${icon("branch")}</span><span class="grow"><b>${esc(c.left.name)} <span class="muted">←</span> ${esc(c.right.name)}</b>
+      <span class="muted small">${kind(c.kind)} · ${c.saved}/${c.files} ${c.files === 1 ? "file" : "files"} resolved · <span title="${esc(c.path)}">${esc(c.path.split("/").slice(-2).join("/"))}</span></span></span><span class="btn small primary">Resolve</span></a>`;
+  const pick = state.cfPair = state.cfPair && d.branches.some(b => b.name === state.cfPair.base) ? state.cfPair
+    : { base: d.default || (d.branches[0] || {}).name || "", other: d.current && d.current !== d.default ? d.current : ((d.branches.find(b => b.name !== d.default) || {}).name || "") };
+  const checker = `<div class="box cf-pick"><div class="cf-pick-h"><b>Check two branches</b><span class="muted small">See whether merging one into the other would conflict, and what each conflicting part does, before you merge. Nothing is checked out or changed.</span></div>
+    <div class="cf-pick-row"><span class="cf-pick-l">Merge</span><button class="btn cf-br" data-cf-br="other">${icon("branch")}<span>${esc(pick.other || "Pick a branch")}</span>${icon("chev")}</button>
+      <span class="cf-pick-l">into</span><button class="btn cf-br" data-cf-br="base">${icon("branch")}<span>${esc(pick.base || "Pick a branch")}</span>${icon("chev")}</button>
+      <button class="btn primary" data-cf-check${pick.base && pick.other && pick.base !== pick.other ? "" : " disabled"}>Check for conflicts</button></div>
+    <div class="cf-pick-out" id="cf-pick-out"></div></div>`;
+  const done = state.cfDone; state.cfDone = null;
+  const doneBox = done ? `<div class="callout ${done.applied ? "ok" : "warn"} cf-done"><b>${esc(done.other)} merged into ${esc(done.base)}</b> as <code>${esc(done.sha)}</code>${done.applied ? `, and ${esc(done.base)} now points at it${done.where ? ` (its checkout was fast-forwarded)` : ""}.` : "."} Not pushed.${done.why ? `<div class="small">${esc(done.why)}</div>` : ""}</div>` : "";
+  return `${doneBox}${head("Resolve conflicts", "Check two branches for conflicts before you merge, or resolve a merge, rebase or cherry-pick that stopped on them. Each conflicting part side by side, with what each side does and what each choice means.")}
+    ${checker}
+    ${d.checkouts.length ? section("Waiting for you", `<div class="box cf-list">${d.checkouts.map(co).join("")}</div>`) : ""}
+    ${d.checkouts.length ? "" : `<p class="muted small cf-none">Nothing in this project is stopped on a conflict right now.</p>`}
+    ${cfStackBanner()}
+    <div class="section"><h2>Your pull requests<span class="sub"><button class="btn small" data-cf-prs-refresh>${icon("refresh")}Fetch and check again</button></span></h2>
+      <p class="muted small cf-prs-note">Each of your open PRs (and stacks: PRs built on each other) against the branch it sits on. Updating merges that branch into the PR's branch, bottom of the stack first, so each fix carries up to the next. Clean steps are merged for you; a step with conflicts stops here for you to pick sides, then the stack carries on. Nothing is pushed.</p>
+      <div id="cf-prs"><div class="skeleton" style="height:90px"></div></div></div>`;
+};
+
+
+/* Your pull requests and stacks on the Conflicts page, and updating them bottom first: each step merges the branch a
+   PR sits on into it (checked first); clean ones are merged for you, one with conflicts stops on its page and the
+   stack carries on after you merge it. The run is kept in this tab (sessionStorage) across those pages. */
+const CF_SAY = { ok: ["Up to date", "ok"], behind: ["Behind: merges cleanly", "warn"], conflicts: ["Conflicts", "bad"], missing: ["Not here", ""] };
+function cfStackGet() { try { return JSON.parse(sessionStorage.getItem("lfg.cf.stack") || "null"); } catch (e) { return null; } }
+function cfStackSet(v) { try { if (v) sessionStorage.setItem("lfg.cf.stack", JSON.stringify(v)); else sessionStorage.removeItem("lfg.cf.stack"); } catch (e) { /* ignore */ } }
+function cfStackBanner() {
+  const r = cfStackGet();
+  if (!r) return "";
+  const heads = [...new Set(r.pushed || [])];
+  if (r.finished) return `<div class="callout ok cf-run"><b>${r.steps.length > 1 ? "Stack updated" : `#${r.steps[0].number} updated`}.</b> ${r.steps.map(x => `#${x.number}`).join(" → ")} ${r.steps.length > 1 ? "each include the branch below them" : "includes its base branch"}. Nothing was pushed${heads.length ? ":" : "."}
+    ${heads.length ? `<div class="cf-cmd"><code id="cf-push">git push origin ${esc(heads.join(" "))}</code><button class="btn small" data-copy="cf-push">Copy</button></div>` : ""}<button class="linkish" data-cf-run-close>Close</button></div>`;
+  return `<div class="callout ${r.error ? "bad" : ""} cf-run"><b>Updating ${r.steps.length > 1 ? "the stack" : `#${r.steps[0].number}`}</b> · step ${Math.min(r.i + 1, r.steps.length)} of ${r.steps.length}: #${esc(String(r.steps[Math.min(r.i, r.steps.length - 1)].number))}
+    ${r.error ? `<div class="small">${fmtWhy(r.error)}</div>` : r.busy ? `<div class="small"><span class="spin"></span> ${esc(r.busy)}</div>` : ""}
+    <span class="cf-run-a">${r.error ? '<button class="btn small" data-cf-run-go>Try this step again</button>' : ""}<button class="linkish" data-cf-run-close>Stop</button></span></div>`;
+}
+async function cfRun() {
+  let r = cfStackGet(); if (!r) return;
+  const paint = () => { cfStackSet(r); const b = $(".cf-run"); if (b) b.outerHTML = cfStackBanner(); else route({ soft: true }); wireRun(); };
+  for (; r.i < r.steps.length; r.i++) {
+    const st = r.steps[r.i];
+    r.error = null; r.busy = `Checking #${st.number}: ${st.base} into ${st.head}…`; paint();
+    const c = await save("conflict_pr_check", { repo: state.repo, n: st.number });
+    if (!c.ok) { r.error = c.why || "The check didn't work."; r.busy = null; return paint(); }
+    if (c.up_to_date) continue;
+    if (!c.clean) { r.busy = null; r.waiting = c.id; cfStackSet(r); location.hash = "#conflicts/" + c.id; return; }
+    r.busy = `Merging ${st.base} into ${st.head} (no conflicts)…`; paint();
+    const a = await save("conflict_apply", { repo: state.repo, id: c.id, picks: {} });
+    if (!a.ok) { r.error = a.why || "The merge didn't work."; r.busy = null; return paint(); }
+    if (a.applied === false) { r.error = a.why; r.busy = null; return paint(); }
+    r.pushed = (r.pushed || []).concat([a.base]);
+  }
+  r.finished = true; r.busy = null; paint(); cfLoadPrs(true);
+}
+function wireRun() {
+  const go = $("[data-cf-run-go]"); if (go) go.onclick = () => cfRun();
+  const x = $("[data-cf-run-close]"); if (x) x.onclick = () => { cfStackSet(null); const b = $(".cf-run"); if (b) b.remove(); };
+}
+async function cfLoadPrs(fresh) {
+  const box = $("#cf-prs"); if (!box) return;
+  const d = await api("conflict_prs", fresh ? { fresh: "1" } : {});
+  if (!$("#cf-prs")) return;
+  if (d.available === false) { box.innerHTML = unavailable(d); return; }
+  if (!d.groups.length) { box.innerHTML = `<div class="box">${empty("No open pull requests of yours", "Your open PRs in this project, and stacks of them, show up here.")}</div>`; return; }
+  state.cfPrs = d;
+  const step = s => { const [label, tone] = CF_SAY[s.state] || ["", ""];
+    return `<div class="cf-step st-${s.state}"><span class="cf-step-dot"></span><span class="grow"><b>#${s.number} ${esc(s.title || "")}</b>${s.draft ? ` ${tagHtml("Draft", "")}` : ""}
+      <span class="muted small"><span class="brtag">${esc(s.head)}</span> ← <span class="brtag">${esc(s.base)}</span>${s.mine ? "" : ` · by ${esc(s.author || "someone")}`}</span></span>
+      ${tagHtml(s.state === "conflicts" ? `Conflicts in ${s.files} ${s.files === 1 ? "file" : "files"}` : s.state === "missing" ? s.why : label, tone)}${s.url ? `<a class="icon-btn" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="Open on GitHub">↗</a>` : ""}</div>`; };
+  box.innerHTML = d.groups.map((g, gi) => `<div class="box cf-group">
+      <div class="cf-group-h"><b>${g.stacked ? `Stack of ${g.steps.length} on <span class="brtag">${esc(g.trunk)}</span>` : `On <span class="brtag">${esc(g.trunk)}</span>`}</b><span class="grow"></span>
+        ${g.needs ? `<button class="btn small primary" data-cf-update="${gi}">${g.stacked ? "Update the stack" : `Update from ${esc(g.trunk)}`}</button>` : tagHtml("Up to date", "ok")}</div>
+      <div class="cf-steps">${g.steps.map(step).join("")}</div></div>`).join("");
+  $$("[data-cf-update]", box).forEach(b => b.onclick = () => {
+    const g = d.groups[+b.dataset.cfUpdate], first = g.steps.findIndex(s => s.state !== "ok");
+    if (!confirm(`${g.stacked ? `Update the stack of ${g.steps.length}, bottom first` : `Update #${g.steps[0].number} from ${g.trunk}`}?\n\nFor each PR, the branch it sits on is merged into its branch, starting at #${g.steps[first].number}. Steps with no conflicts are merged and committed for you; a step with conflicts stops on its page for you to pick sides, then this carries on.\n\nEach merge happens in a worktree of its own; a checkout that has the branch is fast-forwarded only if it has no uncommitted changes. Nothing is pushed.`)) return;
+    cfStackSet({ steps: g.steps.map(s => ({ number: s.number, head: s.head, base: s.base, title: s.title })), i: Math.max(0, first), pushed: [] });
+    cfRun();
+  });
+}
+
+async function conflictPage(cid) {
+  const d = await api("conflict", { id: cid });
+  if (d.available === false) return `${head("Resolve conflicts")}${unavailable(d)}`;
+  crumbs("conflicts", `${d.check ? "Check: " : ""}${d.op.left.name} ← ${d.op.right.name}`, `#conflicts/${cid}`);
+  state.cf = d;  // picks are kept by the conflict's content: a check's carry over to the real merge, and a reload keeps them
+  if (!state.cfPicks) { try { state.cfPicks = JSON.parse(localStorage.getItem("lfg.cf.picks") || "{}"); } catch (e) { state.cfPicks = {}; } }
+  if (!d.files.some(f => f.path === state.cfFile)) state.cfFile = (d.files.find(f => !f.saved) || d.files[0] || {}).path;
+  const f = d.files.find(x => x.path === state.cfFile), op = d.op;
+  const kind = { merge: "Merging", rebase: "Rebasing", "cherry-pick": "Cherry-picking", revert: "Reverting" }[op.kind] || "Resolving";
+  const ai = d.ai || {};
+  const aiLine = ai.working ? `<span class="spin"></span> The AI is reading the conflicts to explain each part…` : ai.error ? `<span class="td-err">${fmtWhy(ai.error)}</span> <button class="linkish" data-cf-explain>Try again</button>` : "";
+  const files = `<nav class="cf-files">${d.files.map(x => `<button class="cf-file${x.path === state.cfFile ? " on" : ""}${x.saved ? " done" : ""}" data-cf-file="${esc(x.path)}" title="${esc(x.path)}"><span class="cf-file-n">${x.saved ? "✓" : x.conflicts.length}</span><span class="cf-file-p"><b>${esc(x.path.split("/").pop())}</b><span>${esc(x.path.includes("/") ? x.path.slice(0, x.path.lastIndexOf("/")) : "")}</span></span></button>`).join("")}</nav>`;
+  const done = !d.left.length && d.files.length;
+  const finish = `<div class="callout ok cf-finish"><b>All ${d.files.length} ${d.files.length === 1 ? "file is" : "files are"} resolved.</b> Finish the ${esc(op.kind || "merge")} in <code title="${esc(d.path)}">${esc(d.path.split("/").slice(-2).join("/"))}</code>:
+      <div class="cf-cmd"><code id="cf-cmd">${esc(d.finish)}</code><button class="btn small" data-copy="cf-cmd">Copy</button></div><span class="muted small">Look over the result first (git diff --cached shows what's staged). Nothing has been staged or committed for you.</span></div>`;
+  const all = d.files.flatMap(x => x.conflicts), total = all.length, picked = all.filter(c => state.cfPicks[c.key] != null).length, allPicked = total && picked === total;
+  const run = cfStackGet(), inRun = run && run.waiting === cid;
+  const runBox = inRun ? `<div class="callout cf-run"><b>Updating ${run.steps.length > 1 ? "the stack" : `#${run.steps[0].number}`}</b> · step ${run.i + 1} of ${run.steps.length}: #${run.steps[run.i].number}. Pick a side for each part, then <b>Merge into ${esc(d.check.into)}</b>; ${run.i + 1 < run.steps.length ? `the stack carries on with #${run.steps[run.i + 1].number}.` : "that's the last step."} <button class="linkish" data-cf-run-close>Stop</button></div>` : "";
+  const ck = d.check, checkBox = ck ? `<div class="callout cf-check"><div class="grow"><b>A check: nothing has been merged or changed yet.</b> This is what merging <b>${esc(ck.other)}</b> into <b>${esc(ck.base)}</b> would stop on, as of ${ago(ck.at)}. Pick a side for each part, then <b>Merge into ${esc(ck.into)}</b> does the rest.</div>
+      <span class="cf-check-a"><button class="btn small" data-cf-recheck>Check again</button>${ck.can_merge ? `<button class="btn small" data-cf-merge title="${esc(ck.where.path)}">Resolve in a checkout instead</button><button class="btn small primary" data-cf-apply${allPicked ? "" : " disabled"} title="${allPicked ? "" : "Pick a side for every part first"}">Merge into ${esc(ck.into)}</button>` : ""}</span>
+      ${ck.can_merge ? `<span class="muted small cf-check-w">${picked} of ${total} ${total === 1 ? "part" : "parts"} picked${d.files.length > 1 ? ` across ${d.files.length} files` : ""}. <b>Merge into ${esc(ck.into)}</b> merges in a new worktree of its own with your picks, makes one merge commit and ${ck.new_branch ? `makes a local ${esc(ck.into)} at it (tracking ${esc(ck.base)})` : `moves ${esc(ck.into)} to it${ck.where.exists ? ` (fast-forwarding <code>${esc(ck.where.path.split("/").slice(-2).join("/"))}</code>)` : ""}`}. Never pushed.</span>` : `<span class="muted small cf-check-w">${esc(ck.base)} can't be merged into here.</span>`}</div>` : "";
+  return `${head(ck ? "Check for conflicts" : "Resolve conflicts", ck ? `Merging <b>${esc(ck.other)}</b> into <b>${esc(ck.base)}</b>` : `${kind} <b>${esc(op.right.name)}</b> into <b>${esc(op.left.name)}</b> · <span class="muted" title="${esc(d.path)}">${esc(d.path)}</span>`)}
+    ${runBox}${checkBox}
+    <div class="cf-bar"><span class="muted small">${aiLine}</span><span class="grow"></span>${op.abort ? `<button class="btn small bad" data-cf-abort>Abort the ${esc(op.kind)}</button>` : ""}</div>
+    ${done && !ck ? finish : ""}
+    <div class="cf-wrap">${files}<div class="cf-main">${f ? cfFileView(f, op, state.cfPicks, !!d.check) : ""}</div></div>`;
+}
+
+function cfFileView(f, op, picks, checking) {
+  const lang = hlLang(f.path);
+  const code = (text, from, ctxA, ctxB) => { const st = {}; const lines = (text || "").replace(/\n$/, "").split("\n"); const a = ctxA ? ctxA.replace(/\n$/, "").split("\n") : [], b = ctxB ? ctxB.replace(/\n$/, "").split("\n") : [];
+    const row = (n, l, cls) => `<div class="cf-l${cls}"><span class="cf-n">${n ?? ""}</span><code>${hlLine(l, lang, st) || " "}</code></div>`;
+    return `<div class="cf-code">${a.map((l, i) => row(from - a.length + i, l, " ctx")).join("")}${text ? lines.map((l, i) => row(from + i, l, " hit")).join("") : '<div class="cf-l empty"><span class="cf-n"></span><code>(nothing here: this side removed these lines)</code></div>'}${b.map((l, i) => row(from + (text ? lines.length : 0) + i, l, " ctx")).join("")}</div>`; };
+  const SAY = { left: `Keep ${op.left.name}`, right: `Keep ${op.right.name}`, both: "Keep both", edit: "Edit by hand", none: "Your call" };
+  const part = (c, i, n) => {
+    const a = c.ai || {}, pick = picks[c.key], pk = pick && typeof pick === "object" ? "edit" : pick;
+    const opt = (v, label, says) => `<button class="cf-opt${pk === v ? " on" : ""}" data-cf-pick="${v}"><span class="cf-radio"></span><span class="grow"><b>${label}</b>${says ? `<span>${esc(says)}</span>` : ""}</span></button>`;
+    const whole = c.whole ? `<p class="muted small">${esc(c.why)}: pick which version of the file to keep.</p>` : "";
+    const sideBody = (which, text, from, gone) => c.whole ? (gone ? `<div class="cf-gone">Deleted on this side</div>` : text != null ? code(text.split("\n").slice(0, 80).join("\n"), 1) : `<div class="cf-gone">${esc(c.why)}</div>`) : code(text, from, c.before, c.after);
+    const sug = a.suggest ? `<div class="cf-sug"><span class="ai-badge">AI</span><span><b>${a.suggest === "none" ? "Your call" : `Suggests: ${esc(SAY[a.suggest])}`}</b>${a.why ? ` · ${esc(a.why)}` : ""}</span></div>` : "";
+    return `<section class="cf-part${pick ? " picked" : ""}" data-cf-part="${c.id}">
+      <div class="cf-part-h"><b>Part ${i + 1} of ${n}</b><span class="muted small">${c.whole ? "the whole file" : `line ${c.line}`}</span></div>${sug}${whole}
+      <div class="cf-sides">
+        ${[["ours", "left", op.left, c.ours, c.line, c.ours_gone], ["theirs", "right", op.right, c.theirs, c.theirs_line, c.theirs_gone]].map(([k, side, who, text, from, gone]) => `<div class="cf-side ${side}${pk === side ? " on" : ""}">
+          <div class="cf-side-h"><span class="cf-dot"></span><span class="grow"><b>${esc(who.role)}</b> <span class="muted">${esc(who.name)}</span></span><button class="btn small" data-cf-pick="${side}">Use this</button></div>
+          <p class="cf-say">${a[side] ? esc(a[side]) : c.whole ? "" : '<span class="muted">…</span>'}</p>
+          ${sideBody(k, text, from, gone)}</div>`).join("")}
+      </div>
+      ${!c.whole && c.base ? `<details class="cf-base"><summary>What it was before either change</summary>${code(c.base, c.line)}</details>` : ""}
+      <div class="cf-opts"><div class="cf-opts-h">What happens if you…</div>
+        ${opt("left", `Keep ${esc(op.left.name)} <span class="muted">(${esc(op.left.role.toLowerCase())})</span>`, a.pick_left)}
+        ${opt("right", `Keep ${esc(op.right.name)} <span class="muted">(${esc(op.right.role.toLowerCase())})</span>`, a.pick_right)}
+        ${c.whole ? "" : opt("both", "Keep both", a.pick_both)}
+        ${c.whole ? "" : opt("edit", "Edit by hand", "Write the result yourself.")}
+        ${pk === "edit" ? `<textarea class="cf-edit" data-cf-edit spellcheck="false" rows="${Math.min(24, Math.max(4, (pick.text || "").split("\n").length + 1))}">${esc(pick.text)}</textarea>` : ""}
+      </div></section>`;
+  };
+  const n = f.conflicts.length, picked = f.conflicts.filter(c => picks[c.key] != null).length;
+  return `<div class="cf-file-h"><div class="grow"><b>${esc(f.path)}</b>${f.summary ? `<p class="cf-sum">${esc(f.summary)}</p>` : ""}</div>${f.saved ? tagHtml("Resolved", "ok") : ""}</div>
+    ${f.conflicts.map((c, i) => part(c, i, n)).join("")}
+    <div class="cf-save"><span class="muted small">${picked} of ${n} ${n === 1 ? "part" : "parts"} picked${f.saved ? " · saved" : ""}${checking ? " in this file" : ""}</span><span class="grow"></span>${checking ? "" : `<button class="btn primary" data-cf-save${picked === n ? "" : " disabled"}>${f.saved ? "Save again" : `Save ${esc(f.path.split("/").pop())}`}</button>`}</div>`;
+}
+
+function wireConflicts(root) {
+  clearTimeout(cfPoll);
+  const L = state.cfList;
+  $$("[data-cf-br]", root).forEach(b => b.onclick = () => {
+    const which = b.dataset.cfBr, list = L.branches.filter(x => which === "other" || x.local);
+    tdPick(b, { items: list.map(x => ({ v: x.name, label: x.name, html: icon("branch"), hint: x.local ? "" : "origin", on: state.cfPair[which] === x.name })), search: true, placeholder: which === "base" ? "Merge into… (a local branch)" : "Branch to merge in…",
+      onPick: v => { state.cfPair[which] = v; route({ soft: true }); } });
+  });
+  const ck = $("[data-cf-check]", root);
+  if (ck) ck.onclick = async () => {
+    const out = $("#cf-pick-out", root), { base, other } = state.cfPair;
+    ck.disabled = true; out.innerHTML = '<span class="spin"></span> Fetching and working out the merge…';
+    const r = await save("conflict_check", { repo: state.repo, base, other });
+    ck.disabled = false;
+    if (!r.ok) { out.innerHTML = `<span class="td-err">${fmtWhy(r.why || "That didn't work.")}</span>`; return; }
+    if (r.clean) { out.innerHTML = `<span class="cf-clean">✓ No conflicts: <b>${esc(other)}</b> merges cleanly into <b>${esc(base)}</b>.</span>`; return; }
+    location.hash = "#conflicts/" + r.id;
+  };
+  if (!(location.hash.split("/")[1])) {
+    wireRun();
+    const run = cfStackGet();
+    if (run && !run.finished && !run.error && run.resume) { run.resume = false; cfStackSet(run); cfLoadPrs(false).then(() => cfRun()); }
+    else cfLoadPrs(false);
+    const rf = $("[data-cf-prs-refresh]", root); if (rf) rf.onclick = () => { $("#cf-prs").innerHTML = '<div class="muted small"><span class="spin"></span> Fetching from origin and checking each PR…</div>'; cfLoadPrs(true); };
+  }
+  const d = state.cf;
+  if (!d || !(location.hash.split("/")[1])) return;
+  const rc = $("[data-cf-recheck]", root);
+  if (rc) rc.onclick = async () => { rc.disabled = true; const r = await save("conflict_check", { repo: state.repo, base: d.check.base, other: d.check.other }); if (!r.ok) { rc.disabled = false; return alert(String(r.why)); } if (r.clean) { toastText(`No conflicts any more: ${d.check.other} merges cleanly into ${d.check.base}`); location.hash = "#conflicts"; return; } route({ soft: true }); };
+  const ap = $("[data-cf-apply]", root);
+  if (ap) ap.onclick = async () => {
+    const ck = d.check, w = ck.where;
+    if (!confirm(`Merge ${ck.other} into ${ck.into} with the sides you picked?\n\n• In a new worktree of its own (removed afterwards), so none of your checkouts is used for the merge.\n• One merge commit: "Merge branch '${ck.other}' into ${ck.into}".\n• ${ck.into} is moved to it${w.exists ? `: ${w.path} is fast-forwarded if it has no uncommitted changes (else the merge waits on a branch of its own)` : ""}.\n• Nothing is pushed.`)) return;
+    const keys = d.files.flatMap(x => x.conflicts.map(c => c.key)), picks = Object.fromEntries(keys.map(k => { const p = state.cfPicks[k]; return [k, p === "left" ? "ours" : p === "right" ? "theirs" : p]; }));
+    ap.disabled = true; ap.textContent = "Merging…";
+    const r = await save("conflict_apply", { repo: state.repo, id: d.id, picks });
+    if (!r.ok) { ap.disabled = false; ap.textContent = `Merge into ${ck.into}`; return alert(String(r.why || "That didn't work.")); }
+    keys.forEach(k => delete state.cfPicks[k]); try { localStorage.setItem("lfg.cf.picks", JSON.stringify(state.cfPicks)); } catch (e) { /* ignore */ }
+    const run = cfStackGet();
+    if (run && run.waiting === d.id) {  // a stack step: on to the next PR
+      if (r.applied === false) { run.error = r.why; } else { run.pushed = (run.pushed || []).concat([r.base]); run.i += 1; run.resume = true; }
+      run.waiting = null; cfStackSet(run);
+    } else state.cfDone = r;
+    location.hash = "#conflicts";
+  };
+  const mg = $("[data-cf-merge]", root);
+  if (mg) mg.onclick = async () => {
+    const w = d.check.where;
+    if (!confirm(`Merge ${d.check.other} into ${d.check.base} now, to resolve the conflicts here?\n\nIt runs in ${w.exists ? "the checkout that has " + d.check.base : "a new worktree"}:\n${w.path}\n\nOnly if that checkout has no uncommitted changes. It stops on the conflicts; nothing is committed or pushed.`)) return;
+    mg.disabled = true; mg.textContent = "Merging…";
+    const r = await save("conflict_merge", { repo: state.repo, id: d.id });
+    if (!r.ok) { mg.disabled = false; mg.textContent = "Start this merge to resolve it"; return alert(String(r.why || "That didn't work.")); }
+    if (r.clean) { toastText("It merged with no conflicts: commit it in " + r.path); location.hash = "#conflicts"; return; }
+    location.hash = "#conflicts/" + r.id;
+  };
+  const f = d.files.find(x => x.path === state.cfFile);
+  $$("[data-cf-file]", root).forEach(b => b.onclick = () => { state.cfFile = b.dataset.cfFile; route({ soft: true }).then(() => window.scrollTo(0, 0)); });
+  const ex = $("[data-cf-explain]", root); if (ex) ex.onclick = async () => { ex.disabled = true; const r = await save("conflict_explain", { repo: state.repo, id: d.id }); if (!r.ok) alert(String(r.why)); route({ soft: true }); };
+  const ab = $("[data-cf-abort]", root); if (ab) ab.onclick = async () => {
+    if (!confirm(`Abort the ${d.op.kind}?\n\nThe checkout goes back to how it was before it started, and the sides you picked here are dropped.\n\n${d.path}`)) return;
+    const r = await save("conflict_abort", { repo: state.repo, id: d.id });
+    if (!r.ok) return alert(String(r.why || "Not aborted."));
+    toastText(`The ${d.op.kind} was aborted`); location.hash = "#conflicts";
+  };
+  if (!f) return;
+  const picks = state.cfPicks;
+  const keep = () => { const ks = Object.keys(picks); ks.slice(0, Math.max(0, ks.length - 300)).forEach(k => delete picks[k]); try { localStorage.setItem("lfg.cf.picks", JSON.stringify(picks)); } catch (e) { /* full: kept for this tab */ } };
+  $$(".cf-part", root).forEach(el => {
+    const c = f.conflicts.find(x => String(x.id) === el.dataset.cfPart);
+    $$("[data-cf-pick]", el).forEach(b => b.onclick = () => {
+      const v = b.dataset.cfPick;
+      picks[c.key] = v === "edit" ? { text: typeof picks[c.key] === "object" ? picks[c.key].text : (c.ours || "") + (c.theirs || "") } : v;
+      keep();
+      const y = window.scrollY; route({ soft: true }).then(() => { window.scrollTo(0, y); if (v === "edit") { const t = $(`[data-cf-part="${c.id}"] [data-cf-edit]`); if (t) t.focus(); } });
+    });
+    const ed = $("[data-cf-edit]", el); if (ed) ed.oninput = () => { picks[c.key] = { text: ed.value }; keep(); };
+  });
+  const sv = $("[data-cf-save]", root);
+  if (sv) sv.onclick = async () => {
+    const choices = Object.fromEntries(f.conflicts.map(c => { const p = picks[c.key]; return [c.id, p === "left" ? "ours" : p === "right" ? "theirs" : p === "both" ? "both" : p]; }));
+    sv.disabled = true; sv.textContent = "Saving…";
+    const r = await save("conflict_save", { repo: state.repo, id: d.id, file: f.path, digest: f.digest, choices });
+    if (!r.ok) { sv.disabled = false; sv.textContent = `Save ${f.path.split("/").pop()}`; return alert(String(r.why || "Not saved.")); }
+    toastText(r.deleted ? `${f.path} deleted, as picked` : `${f.path} saved`);
+    const next = d.files.find(x => !x.saved && x.path !== f.path); if (next) state.cfFile = next.path;
+    route({ soft: true }).then(() => window.scrollTo(0, 0));
+  };
+  if (d.ai && d.ai.working) cfPoll = setTimeout(function again() {
+    if (!location.hash.startsWith("#conflicts/")) return;
+    if (document.activeElement && document.activeElement.matches("[data-cf-edit]")) { cfPoll = setTimeout(again, 3000); return; }
+    const y = window.scrollY; route({ soft: true }).then(() => window.scrollTo(0, y));
+  }, 4000);
 }
 
 /* Create Linear ticket: you check the exact title and description and pick the team, project and assignee from
@@ -2927,37 +4363,42 @@ async function todoToLinear(t, lin) {
 PAGES.usage = async () => {
   const [d, H] = await Promise.all([api("usage", { days: UR.days > 30 ? 90 : 30 }), api("headroom", { days: UR.days > 30 ? 90 : 30 })]);
   const hrDay = Object.fromEntries((((H || {}).when || {}).days || []).map(x => [x.day, x]));
-  const since = new Date(Date.now() - (UR.days - 1) * 864e5).toISOString().slice(0, 10);
-  const days = (d.days || []).filter(x => x.day >= since).map(x => ({ ...x, hr_saved: (hrDay[x.day] || {}).saved || 0, hr_usd: (hrDay[x.day] || {}).usd || 0 }));
+  const dayKey = t => { const x = new Date(t); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`; };
+  // Every day in the range, quiet days as zero, so the curve is honest about gaps.
+  const byDay = Object.fromEntries((d.days || []).map(x => [x.day, x]));
+  const days = Array.from({ length: UR.days }, (_, i) => dayKey(Date.now() - (UR.days - 1 - i) * 864e5)).map(day => {
+    const x = byDay[day] || { day, models: {} };
+    return { ...x, day, hr_saved: (hrDay[day] || {}).saved || 0, hr_usd: (hrDay[day] || {}).usd || 0 };
+  });
   const hrPending = H && H.pending;
-  const rangeUsd = days.reduce((a, x) => a + (x.usd || 0), 0), hrUsd = days.reduce((a, x) => a + (x.hr_usd || 0), 0);
-  const hrTokens = days.reduce((a, x) => a + (x.hr_saved || 0), 0);
-  const t = days.reduce((a, x) => { for (const k of ["input", "output", "cache_read", "cache_write"]) a[k] += x[k] || 0; return a; }, { input: 0, output: 0, cache_read: 0, cache_write: 0 });
-  const hit = pct(t.cache_read, t.cache_read + t.input + t.cache_write);
-  const hr = d.headroom || {}, life = hr.lifetime || {}, sp = d.spend || {};
+  const sum = k => days.reduce((a, x) => a + (x[k] || 0), 0);
+  const rangeUsd = sum("usd"), hrUsd = sum("hr_usd"), hrTokens = sum("hr_saved");
+  const sent = sum("input") + sum("cache_read") + sum("cache_write"), hit = pct(sum("cache_read"), sent);
+  const sp = d.spend || {};
+  const pending = !(d.days || []).length && sp.pending;
+  if (pending || hrPending) setTimeout(() => { if ((location.hash.slice(1) || "").startsWith("usage")) softRoute(); }, 2500);
   const seg = (key, opts) => `<div class="seg inline">${opts.map(([v, l]) => `<label class="${UR[key] === v ? "on" : ""}"><input type="radio" name="ur-${key}" data-ur="${key}" value="${v}" ${UR[key] === v ? "checked" : ""}>${l}</label>`).join("")}</div>`;
-  const rows = bucket(days, UR.by, rs => addRows(rs, ["input", "output", "cache_read", "cache_write", "usd", "hr_saved", "hr_usd"]));
-  const usdFmt = v => usd(v || 0);
-  const filters_row = `<div class="row filters">${seg("days", [[7, "7 days"], [14, "14 days"], [30, "30 days"], [90, "90 days"]])}${seg("by", [["day", "By day"], ["week", "By week"]])}${seg("measure", [["usd", "Dollars"], ["tokens", "Tokens"]])}</div>`;
-  const ghost = { ghost: true };
-  if (hrPending) setTimeout(() => { if ((location.hash.slice(1) || "").startsWith("usage")) softRoute(); }, 2500);
-  const chart = UR.measure === "usd"
-    ? iChart(rows.map(r => ({ label: r.label, short: r.short, values: [r.usd, r.hr_usd], raw: r })), [["Actual cost", "var(--series-1)", usdFmt], ["Saved by Headroom", "var(--series-1)", usdFmt, ghost]],
-        { title: "Cost per " + UR.by, onPick: i => usageDetail(rows, i), total: (x, hid) => hid.has(1) ? "" : `Without Headroom: ${usd((x.values[0] || 0) + (x.values[1] || 0))}` })
-    : iChart(rows.map(r => ({ label: r.label, short: r.short, values: [(r.input || 0) + (r.cache_write || 0), r.cache_read || 0, r.output || 0, r.hr_saved || 0], raw: r })), [["Sent new", "var(--series-1)"], ["Reused from cache", "var(--series-2)"], ["Written by Claude", "var(--series-3)"], ["Removed by Headroom", "var(--series-1)", compact, ghost]],
-        { title: "Tokens per " + UR.by, hidden: [1], onPick: i => usageDetail(rows, i), total: (x, hid) => hid.has(3) ? "" : `Without Headroom: ${compact(x.values.reduce((a, v, j) => a + (hid.has(j) ? 0 : v || 0), 0))} tokens` });
-  state.usageRows = rows;
-  return `${head("Usage", "What Claude Code used and what it would cost at API prices, across every session on this computer.")}
-    ${filters_row}
-    <div class="cols">${stat(`Cost, last ${UR.days} days`, usd(rangeUsd), "the work priced at Anthropic's API rates, from every session's log; on a subscription you pay your plan, not this")}${stat("Cost today", usd(sp.today || 0), "since midnight")}${stat(`Saved by Headroom, last ${UR.days} days`, hrTokens ? usd(hrUsd) : "—", hrTokens ? `${compact(hrTokens)} tokens removed, by Headroom's count` : hrPending ? "checking…" : "nothing recorded")}</div>
-    <div class="cols">${stat(`Tokens sent, last ${UR.days} days`, compact(t.input + t.cache_read + t.cache_write), `${hit}% reused from cache, which costs about a tenth as much`)}${stat(`Tokens written, last ${UR.days} days`, compact(t.output), "Claude's replies")}</div>
-    ${section(UR.measure === "usd" ? `Cost per ${UR.by}` : `Tokens per ${UR.by}`, `<div class="box pad" id="usage-main">${chart}<div id="usage-detail"></div></div>`, UR.measure === "usd"
-      ? `the solid bar is what that ${UR.by}'s work cost at Anthropic's API prices; the dashed part on top is what Headroom saved, so the whole bar is what it would have cost without Headroom${hrPending ? " (Headroom's numbers are still loading)" : ""}. Hover for numbers, click for the breakdown by model.`
-      : `solid: what was sent (new text, and text reused from cache, hidden until you click its key) and what Claude wrote back. Dashed on top: what Headroom removed before sending, so the whole bar is what would have been sent without it${hrPending ? " (Headroom's numbers are still loading)" : ""}.`)}
-    ${(d.models || []).length ? section("By model", `<div class="box">${table(d.models, [{ k: "model", label: "Model" }, { k: "input", label: "Sent", num: true, html: r => compact((r.input || 0) + (r.cache_read || 0) + (r.cache_write || 0)) }, { k: "output", label: "Written", num: true, html: r => compact(r.output) }, { k: "usd", label: "Cost", num: true, html: r => r.usd != null ? usd(r.usd) : "" }], { filter: false })}</div>`, "last " + (d.days || []).length + " days") : ""}
-    <div id="hr-detail"><div class="loading">Reading Headroom's logs…</div></div>
-    ${lfgReplies(d.replies)}
-    ${(d.runs || []).length ? section(`${repoName()}, by run`, `<div class="box">${table(d.runs, [{ k: "run", label: "Run", html: r => r.run && r.run !== "(no run)" ? `<a href="#runs/${encodeURIComponent(r.run)}">${esc(runName({ slug: r.run.slice(14) }))}</a>` : '<span class="muted">Outside a run</span>' }, { k: "input", label: "Sent", num: true, html: r => compact((r.input || 0) + (r.cache_read || 0)) }, { k: "output", label: "Written", num: true, html: r => compact(r.output) }], { filter: false })}</div>`, "this project only, all time") : ""}`;
+  state.usageRows = days.map(x => ({ ...x, label: x.day }));
+  state.usageChart = { days, hrTokens };
+  const tile = (k, v, s) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div>${s ? `<div class="s">${s}</div>` : ""}</div>`;
+  const more = [
+    `<div id="hr-detail"><div class="loading">Reading Headroom's logs…</div></div>`,
+    lfgReplies(d.replies),
+    (d.runs || []).length ? section(`${repoName()}, by run`, `<div class="box">${table(d.runs, [{ k: "run", label: "Run", html: r => r.run && r.run !== "(no run)" ? `<a href="#runs/${encodeURIComponent(r.run)}">${esc(runName({ slug: r.run.slice(14) }))}</a>` : '<span class="muted">Outside a run</span>' }, { k: "input", label: "Sent", num: true, html: r => compact((r.input || 0) + (r.cache_read || 0)) }, { k: "output", label: "Written", num: true, html: r => compact(r.output) }], { filter: false })}</div>`, "this project only, all time") : "",
+  ].join("");
+  return `<div class="u-head">${head("Usage", "Claude Code across every session on this Mac, priced at Anthropic's API rates.")}
+      <div class="u-controls">${seg("days", [[7, "7D"], [30, "30D"], [90, "90D"]])}${seg("measure", [["usd", "Cost"], ["tokens", "Tokens"]])}</div></div>
+    <div class="cols u-tiles">
+      ${tile(`Cost · ${UR.days} days`, pending ? "…" : usd(rangeUsd), "at API rates; a subscription pays its plan")}
+      ${tile("Today", usd(sp.today || 0))}
+      ${tile("Tokens sent", compact(sent), `${hit}% from cache`)}
+      ${tile("Saved by Headroom", hrTokens ? usd(hrUsd) : "—", hrTokens ? `${compact(hrTokens)} tokens` : hrPending ? "checking…" : "")}
+    </div>
+    <div class="box pad u-chart-card"><div class="u-chart-h"><b>${UR.measure === "usd" ? "Cost per day" : "Tokens per day"}</b><span class="muted small">Hover for the day · click for its models</span></div>
+      <div id="usage-chart" class="lc"></div><div id="usage-detail"></div></div>
+    ${(d.models || []).length ? section("By model", `<div class="box">${table(d.models, [{ k: "model", label: "Model" }, { k: "input", label: "Sent", num: true, html: r => compact((r.input || 0) + (r.cache_read || 0) + (r.cache_write || 0)) }, { k: "output", label: "Written", num: true, html: r => compact(r.output) }, { k: "usd", label: "Cost", num: true, html: r => r.usd != null ? usd(r.usd) : "—" }], { filter: false })}</div>`) : ""}
+    ${(d.unpriced || []).length ? `<p class="muted small">No price on file for ${d.unpriced.map(esc).join(", ")}; its tokens are counted at $0.00.</p>` : ""}
+    <details class="u-more"><summary>More detail: Headroom, LFG replies, runs</summary>${more}</details>`;
 };
 function usageDetail(rows, i) {
   const box = $("#usage-detail");
@@ -2971,12 +4412,24 @@ function usageDetail(rows, i) {
 function wireUsage(root) {
   $$("[data-ur]", root).forEach(el => el.onchange = () => {
     const k = el.dataset.ur; UR[k] = k === "days" ? +el.value : el.value;
-    $$(".seg label", el.closest(".seg")).forEach(l => l.classList.toggle("on", l.contains(el)));
-    const m = $("#usage-main");
-    if (m) { m.classList.add("is-loading"); m.setAttribute("aria-busy", "true"); }
     softRoute();
   });
-  wireICharts(root);
+  const box = $("#usage-chart", root), c = state.usageChart;
+  if (!box || !c || !window.lfgChart) return;
+  const short = day => new Date(day + "T00:00").toLocaleDateString([], { month: "short", day: "numeric" });
+  const series = UR.measure === "usd"
+    ? [{ name: "Cost", values: c.days.map(x => x.usd || 0), fmt: v => usd(v) }]
+      .concat(c.hrTokens ? [{ name: "Without Headroom", values: c.days.map(x => (x.usd || 0) + (x.hr_usd || 0)), dashed: true, fmt: v => usd(v) }] : [])
+    : [{ name: "Sent new", values: c.days.map(x => (x.input || 0) + (x.cache_write || 0)), fmt: compact },
+       { name: "From cache", values: c.days.map(x => x.cache_read || 0), fmt: compact },
+       { name: "Written", values: c.days.map(x => x.output || 0), fmt: compact }];
+  window.lfgChart.render(box, {
+    label: UR.measure === "usd" ? "Cost per day" : "Tokens per day",
+    labels: c.days.map(x => x.day), xfmt: short, tipTitle: i => new Date(c.days[i].day + "T00:00").toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" }),
+    series, yfmt: UR.measure === "usd" ? (v => v >= 100 ? "$" + Math.round(v) : "$" + v.toFixed(v < 10 ? 2 : 0)) : compact,
+    hidden: UR.measure === "usd" ? [] : ["From cache"], height: 240,
+    onPick: i => usageDetail(state.usageRows, i),
+  });
 }
 
 async function loadHeadroom() {
@@ -2986,7 +4439,7 @@ async function loadHeadroom() {
   if (d.pending) { setTimeout(loadHeadroom, 2000); return; }
   if (d.available === false) { box.innerHTML = ""; return; }
   const W = d.when || {};
-  const since = new Date(Date.now() - (UR.days - 1) * 864e5).toISOString().slice(0, 10);
+  const since = (() => { const x = new Date(); x.setDate(x.getDate() - (UR.days - 1)); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`; })();
   const days = (W.days || []).filter(x => x.day >= since);
   const rows = bucket(days, UR.by, rs => addRows(rs, ["saved", "calls", "usd", "before"]));
   const status = d.routed ? `<span class="row" style="gap:8px">${dot(d.live ? "ok" : "bad")}<span>${d.live ? "On: every Claude Code session goes through it." : "Every session goes through it, but it isn't running right now, so sessions can't reach Claude."}</span></span>` : d.live ? `<span class="row" style="gap:8px">${dot("warn")}<span>Running, but Claude Code doesn't go through it.</span></span>` : `<span class="row" style="gap:8px">${dot("")}<span>Off.</span></span>`;
@@ -2998,7 +4451,8 @@ async function loadHeadroom() {
   wireICharts(box);
 }
 
-PAGES.settings = async () => {
+PAGES.settings = async arg => {
+  if (arg) { try { sessionStorage.setItem("lfg.tab.settings", String(arg).split("/")[0]); } catch (e) { /* ignore */ } }
   const [cfg, sk, cm, unlocked] = await Promise.all([api("settings"), api("skills"), api("claudemd"), isUnlocked()]);
   state.settings = { cfg, sk, cm, unlocked };
   return `${head("Settings", unlocked ? "Changes are checked, refused if they look like a password or key, and backed up." : "")}
@@ -3117,13 +4571,19 @@ function wireHelp(root) {
 }
 
 // ------------------------------------------------------------------ shell
-const NAV_GROUPS = [["Your work", ["todos", "runs", "issues", "review", "checks"]], ["This project", ["code", "insights", "docs", "knowledge"]], ["LFG", ["usage", "skills", "integrations", "settings", "help"]]];
+/* Group labels are for the all-pages view; the default order is the user's own list. */
+const NAV_GROUPS = [["Work", ["sessions", "work", "inbox", "runs", "review", "checks", "todos", "issues", "conflicts"]], ["Project", ["docs", "code", "insights", "knowledge", "brainpage"]], ["LFG", ["integrations", "usage", "power", "skills", "settings", "help"]]];
 /* 24px line icons, drawn for these pages (stroke = currentColor) */
 const ICON = {
   home: "M3 10.5 12 3l9 7.5M5 9v11h5v-6h4v6h5V9",
   runs: "M5 4l14 8-14 8z",
+  conflicts: "M6 3v6M6 15v6M18 3v6M18 15v6M6 9a6 6 0 0 0 6 6 6 6 0 0 1 6-6M6 15h0",
+  inbox: "M3 13h5l1.5 3h5l1.5-3h5M5.5 5h13L21 13v6H3v-6z",
   todos: "M4 6.5l1.5 1.5L8 5.5M4 12.5l1.5 1.5L8 11.5M4 18.5l1.5 1.5L8 17.5M11 7h9M11 13h9M11 19h9",
   sessions: "M4 5h16v14H4zM7.5 10l2.5 2-2.5 2M12 15h4",
+  work: "M4 5h16v14H4zM8 9h8M8 13h5M8 17h3",
+  brainpage: "M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1.1 2h5c.1-.8.5-1.5 1.1-2A6 6 0 0 0 12 3z",
+  connections: "M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3",
   issues: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2z",
   checks: "M12 3l8 3v6c0 5-3.4 8.3-8 9-4.6-.7-8-4-8-9V6zM9 12l2 2 4-4",
   review: "M4 5h16v11H9l-5 4zM8 9h8M8 12h5",
@@ -3157,21 +4617,143 @@ const ICON = {
   copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   more: "M5 12h.01M12 12h.01M19 12h.01",
   download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6",
   terminal: "M4 5h16v14H4zM7.5 10l2.5 2-2.5 2M12 15h4",
   agent: "M12 3v3M7 6h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM9.5 11.5v1M14.5 11.5v1M9.5 15.5h5",
 };
 const icon = (k, cls = "ico") => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[k] || ""}"/></svg>`;
-function renderNav(active) {
-  // Filter nav groups by visible pages from onboarding; always include active page
-  const visible = new Set(state.pages || NAV.map(p => p[0]));
-  visible.add(active);  // always show the active page even if hidden
-  $("#nav").innerHTML = navSessions(active) + NAV_GROUPS.map(([g, ks]) => {
-    const shown = ks.filter(k => visible.has(k));
-    return shown.length ? `<div class="nav-grp">${esc(g)}</div>${shown.map(k => `<a class="${k === active ? "on" : ""}" href="#${k}" title="${esc(TITLES[k])}"${k === active ? ' aria-current="page"' : ""}>${icon(k)}<span>${esc(TITLES[k])}</span></a>`).join("")}` : "";
-  }).filter(Boolean).join("");
+/* The pages in the sidebar, in the user's order: what ⌘1…⌘9 open. */
+function sidebarOrder() {
+  const lay = state.navLayout || (state.navLayout = sidebarLayout());
+  const visible = sidebarVisible();
+  const order = lay.showAll ? NAV_GROUPS.flatMap(([, ks]) => ks) : lay.items.map(it => it.k);
+  return [...new Set(order)].filter(k => visible.has(k) && TITLES[k] && PAGES[k]);
 }
+window.sidebarOrder = sidebarOrder;
+const MOD = /Mac/.test(navigator.platform) ? "⌘" : "Ctrl+";
+function renderNav(active) {
+  // The user's sidebar, in their order. Drag to reorder; right-click to hide (it moves under More) or show.
+  const lay = state.navLayout || (state.navLayout = sidebarLayout());
+  const shown = sidebarOrder();
+  const slot = k => shown.indexOf(k);
+  const hint = k => slot(k) >= 0 && slot(k) < 9 ? `${MOD}${slot(k) + 1}` : "";
+  const link = k => `<a class="${k === active ? "on" : ""}" href="#${k}" data-nav-k="${k}" draggable="false" title="${esc(TITLES[k])}${hint(k) ? ` (${hint(k)})` : ""}"${k === active ? ' aria-current="page"' : ""}>${icon(k)}<span>${esc(TITLES[k])}</span>${k === "inbox" ? `<span class="nav-n" id="nav-inbox-n"${state.inCount ? "" : " hidden"}>${state.inCount > 99 ? "99+" : state.inCount || ""}</span>` : hint(k) ? `<kbd class="nav-kbd">${hint(k)}</kbd>` : ""}</a>`;
+  const main = shown.filter(k => k !== "sessions");  // Studio is the sessions panel above
+  const more = ALL_PAGES.filter(k => !shown.includes(k) && TITLES[k] && PAGES[k] && (k !== "power" || window.__LFG_DESKTOP__));
+  const open = localStorage.getItem("lfg.nav.more") === "1" || more.includes(active);
+  $("#nav").innerHTML = navSessions(active) + `<div class="nav-list" data-nav-zone="shown">${main.map(link).join("")}</div>
+    <details class="nav-more"${open ? " open" : ""}><summary>${icon("chev")}<span>More</span>${more.length ? `<span class="nav-n">${more.length}</span>` : ""}</summary>
+      <div class="nav-list nav-hidden" data-nav-zone="hidden">${more.map(link).join("") || '<p class="nav-empty">Right-click a page to hide it here</p>'}</div></details>`;
+  const det = $("#nav .nav-more");
+  if (det) det.addEventListener("toggle", () => { try { localStorage.setItem("lfg.nav.more", det.open ? "1" : "0"); } catch (e) { /* ignore */ } });
+  wireNavDrag(active);
+}
+/* Save a new sidebar: `order` is the shown pages in order; everything else is hidden under More. */
+function setSidebar(order, active) {
+  const lay = state.navLayout || (state.navLayout = sidebarLayout());
+  const seen = new Set(["sessions", ...order]);
+  lay.items = [{ k: "sessions", on: true }].concat(order.filter(k => k !== "sessions").map(k => ({ k, on: true })),
+    ALL_PAGES.filter(k => !seen.has(k)).map(k => ({ k, on: false })));
+  lay.showAll = false;
+  saveSidebarLayout(lay);
+  renderNav(active || (location.hash.slice(1) || "sessions").split("/")[0]);
+}
+function shownOrder() { return $$('#nav [data-nav-zone="shown"] [data-nav-k]').map(a => a.dataset.navK); }
+/* Drag within the list to reorder; drag into More to hide; drag out of More to show. A pointer-driven drag
+   (not the browser's drag-and-drop): the row lifts and follows the pointer, a placeholder shows where it lands,
+   and nothing else in the sidebar moves until you let go. */
+function wireNavDrag(active) {
+  $$("#nav [data-nav-k]").forEach(el => el.addEventListener("pointerdown", e => navDragStart(e, el, active)));
+}
+let NAV_DRAG = null;
+function navDragStart(e, el, active) {
+  if (e.button !== 0 || document.body.classList.contains("rail")) return;
+  const start = { x: e.clientX, y: e.clientY };
+  const move = ev => {
+    if (!NAV_DRAG) {
+      if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 5) return;  // a click, not a drag
+      const r = el.getBoundingClientRect();
+      const ph = document.createElement("div");
+      ph.className = "nav-ph"; ph.style.height = r.height + "px";
+      el.parentNode.insertBefore(ph, el);
+      el.classList.add("nav-lift");
+      Object.assign(el.style, { width: r.width + "px", left: r.left + "px", top: r.top + "px" });
+      document.body.appendChild(el);
+      document.body.classList.add("nav-dragging");
+      NAV_DRAG = { el, ph, dy: start.y - r.top, x: r.left };
+      const m = $("#nav .nav-more"); if (m && !m.open) { m.open = true; NAV_DRAG.opened = m; }
+    }
+    ev.preventDefault();
+    const d = NAV_DRAG;
+    d.el.style.top = (ev.clientY - d.dy) + "px";
+    const zones = $$("#nav .nav-list");
+    const zone = zones.find(z => { const r = z.getBoundingClientRect(); return ev.clientY >= r.top - 14 && ev.clientY <= r.bottom + 14; })
+      || (ev.clientY < zones[0].getBoundingClientRect().top ? zones[0] : zones[zones.length - 1]);
+    zones.forEach(z => z.classList.toggle("over", z === zone));
+    const empty = $(".nav-empty", zone); if (empty) empty.remove();
+    const before = $$("[data-nav-k]", zone).find(x => { const r = x.getBoundingClientRect(); return ev.clientY < r.top + r.height / 2; });
+    if (before) { if (before.previousSibling !== d.ph) zone.insertBefore(d.ph, before); }
+    else if (zone.lastElementChild !== d.ph) zone.appendChild(d.ph);
+  };
+  const up = () => {
+    removeEventListener("pointermove", move, true); removeEventListener("pointerup", up, true); removeEventListener("pointercancel", up, true);
+    const d = NAV_DRAG; NAV_DRAG = null;
+    if (!d) return;
+    // Swallow the click that ends a drag, so dropping a page doesn't also open it.
+    const eat = ev => { ev.preventDefault(); ev.stopPropagation(); };
+    addEventListener("click", eat, true); setTimeout(() => removeEventListener("click", eat, true), 0);
+    d.ph.parentNode.insertBefore(d.el, d.ph); d.ph.remove();
+    d.el.classList.remove("nav-lift"); d.el.removeAttribute("style");
+    document.body.classList.remove("nav-dragging");
+    $$("#nav .nav-list").forEach(z => z.classList.remove("over"));
+    if (d.opened) d.opened.open = false;
+    setSidebar(shownOrder(), active);
+  };
+  addEventListener("pointermove", move, true); addEventListener("pointerup", up, true); addEventListener("pointercancel", up, true);
+}
+/* Right-click a sidebar page: hide it (it moves under More), show it again, or move it. */
+function navMenu(e, k) {
+  e.preventDefault();
+  $$(".nav-ctx").forEach(m => m.remove());
+  const order = sidebarOrder().filter(x => x !== "sessions"), shownNow = order.includes(k), i = order.indexOf(k);
+  const items = shownNow
+    ? [["hide", "Hide from sidebar"], i > 0 && ["up", "Move up"], i >= 0 && i < order.length - 1 && ["down", "Move down"]]
+    : [["show", "Show in sidebar"]];
+  items.push(null, ["open", `Open ${TITLES[k] || k}`], ["reset", "Reset sidebar"]);
+  const m = document.createElement("div");
+  m.className = "nav-ctx"; m.setAttribute("role", "menu");
+  m.innerHTML = items.filter(x => x !== false && x !== undefined).map(x => x ? `<button type="button" role="menuitem" data-ctx="${x[0]}">${esc(x[1])}</button>` : '<hr>').join("");
+  document.body.append(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(e.clientX, innerWidth - r.width - 8) + "px";
+  m.style.top = Math.min(e.clientY, innerHeight - r.height - 8) + "px";
+  const close = () => { m.remove(); removeEventListener("mousedown", away, true); removeEventListener("keydown", esc_, true); };
+  const away = ev => { if (!m.contains(ev.target)) close(); };
+  const esc_ = ev => { if (ev.key === "Escape") close(); };
+  addEventListener("mousedown", away, true); addEventListener("keydown", esc_, true);
+  m.addEventListener("click", ev => {
+    const b = ev.target.closest("[data-ctx]"); if (!b) return;
+    const a = b.dataset.ctx; close();
+    if (a === "hide") return setSidebar(order.filter(x => x !== k));
+    if (a === "show") return setSidebar(order.concat(k));
+    if (a === "up" || a === "down") { const o = order.slice(), j = i + (a === "up" ? -1 : 1); [o[i], o[j]] = [o[j], o[i]]; return setSidebar(o); }
+    if (a === "open") { location.hash = "#" + k; return; }
+    if (a === "reset") { try { localStorage.removeItem("lfg.nav.order"); } catch (err) { /* ignore */ } state.navLayout = sidebarLayout(); saveSidebarLayout(state.navLayout); renderNav((location.hash.slice(1) || "sessions").split("/")[0]); }
+  });
+}
+document.addEventListener("contextmenu", e => {
+  const a = e.target.closest && e.target.closest("#nav [data-nav-k]");
+  if (a) navMenu(e, a.dataset.navK);
+});
 /* The Sessions accordion at the top of the sidebar: new session, the ones live here (and whether they need you),
    your recent ones, and the full list. Open or closed is remembered. */
+/* a session's worktree in the sidebar: the one it works in, or the one it made */
+function ssNavWt(x) {
+  const w = (x.worktrees || []).find(w => w.exists) || (x.worktree_name ? { name: x.worktree_name } : null);
+  return w ? `<span class="ns-wt" title="${w.made ? "Made and works in" : "Works in"} the worktree ${esc(w.name)}">${icon("folder")}${esc(w.name)}</span>` : "";
+}
+const SS_STALE_DAYS = 7;
+const ssStale = s => !ssLive(s.state) && s.updated && (Date.now() - new Date(s.updated)) / 864e5 > SS_STALE_DAYS;
 function navSessions(active) {
   const open = localStorage.getItem("lfg.nav.sessions") !== "0";
   const list = (state.navSess || []).filter(x => x.source !== "background");
@@ -3179,16 +4761,71 @@ function navSessions(active) {
   const live = list.filter(x => ssLive(x.state)).slice(0, 5), recent = list.filter(x => !ssLive(x.state)).slice(0, Math.max(0, 5 - live.length));
   const dot = st => st === "needs-you" ? '<span class="ns-dot warn" title="Needs you"></span>' : ssLive(st) ? `<span class="ns-dot${st === "idle" ? "" : " on"}" title="${st === "idle" ? "Waiting for you" : "Working"}"></span>` : "";
   const when = t => { const m = (Date.now() - new Date(t || 0)) / 6e4; return m < 60 ? `${Math.max(1, Math.round(m))}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`; };
-  const row = x => `<a class="ns-item${x.id === cur ? " on" : ""}" href="#sessions/${esc(x.id)}" title="${esc(x.title)}">${dot(x.state)}<span class="ns-t">${esc(x.title)}</span><span class="ns-w">${ssLive(x.state) ? "" : when(x.updated)}</span></a>`;
+  const row = x => `<a class="ns-item${x.id === cur ? " on" : ""}" href="#sessions/${esc(x.id)}" title="${esc(x.title)}">${dot(x.state)}<span class="ns-t" data-ss-name>${esc(x.title)}</span>${ssNavWt(x)}<span class="ns-w">${ssLive(x.state) ? "" : when(x.updated)}</span><button class="ss-ren" data-ss-ren="${esc(x.id)}" title="Rename" aria-label="Rename ${esc(x.title)}">✎</button></a>`;
   return `<div class="ns${open ? " open" : ""}"><div class="ns-head"><a class="${active === "sessions" && !cur ? "on" : ""}" href="#sessions" title="Studio: Claude Code sessions, here">${icon("sessions")}<span>Studio</span>${live.length ? `<span class="ns-n${live.some(x => x.state === "needs-you") ? " warn" : ""}">${live.length}</span>` : ""}</a>
     <button class="ns-btn" data-ns-new title="New session" aria-label="New session">+</button><button class="ns-btn ns-tog" data-ns-toggle aria-expanded="${open}" aria-label="Show Studio sessions">${icon("chev")}</button></div>
     <div class="ns-body">${live.map(row).join("")}${recent.map(row).join("")}${list.length ? `<a class="ns-all${cur === "all" ? " on" : ""}" href="#sessions/all">All sessions</a>` : '<span class="ns-empty">No sessions yet</span>'}</div></div>`;
 }
+/* Renaming a session, in place: the name becomes a box (Enter or clicking away saves, Escape cancels). Saved as
+   Claude Code's /rename is, so `claude --resume` and the desktop app show the new name too. */
+function renameInPlace(el, id, current) {
+  if (el.querySelector("input")) return;
+  const was = el.innerHTML, box = document.createElement("input");
+  box.type = "text"; box.className = "ss-ren-box"; box.value = current || el.textContent.trim(); box.maxLength = 90;
+  box.setAttribute("aria-label", "Session name");
+  el.innerHTML = ""; el.append(box); el.classList.add("renaming"); box.focus(); box.select();
+  let done = false;
+  const end = async keep => {
+    if (done) return; done = true;
+    const name = box.value.replace(/\s+/g, " ").trim();
+    el.classList.remove("renaming");
+    if (!keep || !name || name === current) { el.innerHTML = was; return; }
+    el.textContent = name;
+    const r = await save("sess_rename", { repo: state.repo, id, title: name });
+    if (!r.ok) { el.innerHTML = was; return alert(String(r.why || "Not renamed.")); }
+    (state.navSess || []).forEach(x => { if (x.id === id) x.title = name; });
+    toastText(r.everywhere ? "Renamed (in Claude Code too)" : "Renamed");
+    renderNav((location.hash.slice(1) || "").split("/")[0] || "sessions");
+    if (location.hash.startsWith("#sessions")) route({ soft: true });
+  };
+  box.onkeydown = e => { e.stopPropagation(); if (e.key === "Enter") { e.preventDefault(); end(true); } if (e.key === "Escape") { e.preventDefault(); end(false); } };
+  box.onblur = () => end(true);
+  box.onclick = e => { e.preventDefault(); e.stopPropagation(); };  // inside a link: don't open the session
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-ss-ren]");
+  if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const row = b.closest("a"), name = row && $("[data-ss-name]", row), s = (state.navSess || []).find(x => x.id === b.dataset.ssRen);
+  if (name) renameInPlace(name, b.dataset.ssRen, s ? s.title : name.textContent.trim());
+}, true);
+/* Deleting sessions: their transcripts move to ~/.lfg/trash/sessions (Claude Code no longer lists or resumes them),
+   after you confirm. Returns true when something was deleted. */
+async function ssDelete(ids, title) {
+  const one = ids.length === 1, what = one ? `the session “${title || "this session"}”` : plural(ids.length, "session");
+  if (!confirm(`Delete ${what}?\n\nClaude Code won't list or resume ${one ? "it" : "them"} any more. The transcript${one ? " is" : "s are"} moved to ~/.lfg/trash/sessions, so ${one ? "it" : "they"} can still be put back by hand.`)) return false;
+  const r = await save("sess_delete", { repo: state.repo, ids });
+  if (!r.ok) { alert(String(r.why || "Not deleted.").replace(/`/g, "")); return false; }
+  const why = (r.skipped || []).map(x => `${x.id.slice(0, 8)}: ${x.why}`).join("\n");
+  if (why) alert(`Deleted ${plural(r.deleted, "session")}. Not deleted:\n${why}`); else toastText(`Deleted ${plural(r.deleted, "session")}`);
+  loadNavSessions();
+  return r.deleted > 0;
+}
+document.addEventListener("click", async e => {
+  const b = e.target.closest("[data-ss-del]");
+  if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const row = b.closest("a"), name = row && $("[data-ss-name]", row);
+  if (await ssDelete([b.dataset.ssDel], name ? name.textContent.trim() : "")) route({ soft: true });
+}, true);
 async function loadNavSessions() {
   if (!state.repo) return;
   try { const d = await api("sessions"); state.navSess = d.sessions || []; } catch (e) { return; }
-  if (state.linearWs === undefined) { try { state.linearWs = ((await api("todos")).linear || {}).workspace || ""; } catch (e) { state.linearWs = ""; } }
-  renderNav((location.hash.slice(1) || "home").split("/")[0]);
+  renderNav((location.hash.slice(1) || "home").split("/")[0]);  // the sessions first: Linear can be slow
+  if (state.linearWs === undefined) {  // for links on issue tags; asked once, in the background
+    state.linearWs = "";
+    api("todos").then(t => { state.linearWs = (t.linear || {}).workspace || ""; }).catch(() => {});
+  }
 }
 /* the sidebar folds to an icon rail (the button left of the breadcrumb, or Cmd/Ctrl+\\); remembered */
 function setRail(on) {
@@ -3196,6 +4833,20 @@ function setRail(on) {
   const b = $("#side-tog"); if (b) { b.setAttribute("aria-label", on ? "Expand sidebar" : "Collapse sidebar"); b.title = `${on ? "Expand" : "Collapse"} sidebar (${/Mac/.test(navigator.platform) ? "⌘" : "Ctrl+"}\\)`; b.setAttribute("aria-expanded", String(!on)); }
 }
 setRail(localStorage.getItem("lfg.side") === "rail");
+/* A narrow window folds the sidebar to its icon rail by itself, and unfolds it again when there's room. Your own
+   choice (the toggle, ⌘\\) is what comes back on a wide window; resizing never changes it. */
+(function autoRail() {
+  const NARROW = 1080;
+  let auto = false;
+  const fit = () => {
+    const mine = localStorage.getItem("lfg.side") === "rail";
+    if (innerWidth < NARROW && !document.body.classList.contains("rail")) { auto = true; document.body.classList.add("rail"); }
+    else if (innerWidth >= NARROW && auto) { auto = false; document.body.classList.toggle("rail", mine); }
+  };
+  let t = null;
+  addEventListener("resize", () => { clearTimeout(t); t = setTimeout(fit, 60); });
+  fit();
+})();
 document.addEventListener("click", e => { if (e.target.closest("#side-tog")) setRail(!document.body.classList.contains("rail")); });
 document.addEventListener("keydown", e => { if (e.key === "\\" && (e.metaKey || e.ctrlKey) && !e.altKey) { e.preventDefault(); setRail(!document.body.classList.contains("rail")); } });
 document.addEventListener("click", e => { if (e.target.closest("[data-stop]")) e.stopPropagation(); }, true);  // a link in a clickable row opens only itself
@@ -3260,8 +4911,9 @@ let renderSeq = 0;
 function softRoute() { return route({ soft: true }); }
 async function route(opts) {
   const soft = !!(opts && opts.soft);
-  let [page, ...rest] = (location.hash.slice(1) || "lfg").split("/");
-  page = { home: "sessions", overview: "sessions", reviews: "checks", security: "checks", architecture: "code", health: "code", brain: "knowledge", tools: "settings" }[page] || page;
+  Object.keys(EXPORTS).forEach(k => { if (k !== "drawer") delete EXPORTS[k]; });
+  let [page, ...rest] = (location.hash.slice(1) || "sessions").split("/");
+  page = { home: "sessions", lfg: "sessions", overview: "sessions", reviews: "checks", security: "checks", architecture: "code", health: "code", brain: "knowledge", tools: "settings" }[page] || page;
   const key = PAGES[page] ? page : "sessions";
   document.body.classList.toggle("bare", BARE.includes(key));
   wireTourButton(key);
@@ -3290,9 +4942,27 @@ async function route(opts) {
   if (key === "docs") wireDocs();
   if (key === "review") wireReview(view);
   if (key === "todos") wireTodos(view);
+  if (key === "inbox") wireInbox(view);
+  if (key === "conflicts") wireConflicts(view);
   if (key === "lfg") wireLanding(view);
   if (key === "help") wireHelp(view);
   if (key === "sessions") wireSessions(view);
+  if (key === "work" && window.wireWork) wireWork(view);
+  if (key === "brainpage" && window.wireBrain) wireBrain(view);
+  if (key === "connections") { const box = $("#conn-box", view) || view; if (window.wireConnections) wireConnections(box); }
+  if (key === "power" && window.wirePower) wirePower(view);
+  if (key === "settings") wireSidebarSettings(view);
+  if (key === "integrations") {
+    const conn = $("#conn-box", view);
+    if (conn && window.connectionsBody) window.connectionsBody().then(html => { conn.innerHTML = html; if (window.wireConnections) wireConnections(conn); });
+    $$('[data-tabs="integrations"] .tab', view).forEach(t => t.addEventListener("click", () => setTimeout(() => {
+      const box = $("#conn-box", view);
+      if (box && !box.dataset.loaded && window.connectionsBody) {
+        box.dataset.loaded = "1";
+        window.connectionsBody().then(html => { box.innerHTML = html; if (window.wireConnections) wireConnections(box); });
+      }
+    }, 0)));
+  }
   if (key === "runs" && !arg) wireRuns(view);
   if (key === "checks") { $$('[data-tabs="checks"] .tab', view).forEach(t => t.addEventListener("click", () => setTimeout(() => wireSonar(view), 0))); wireSonar(view); }
   if (key === "usage") { wireUsage(view); loadHeadroom(); }
@@ -3368,7 +5038,8 @@ function ssTagList(x, full) {  // full: the session's own header, where tags can
   const files = Array.isArray(x.files) ? x.files.length : x.files;
   if (files) out.push(full && x.id ? `<a class="ss-chg" href="#sessions/${esc(x.id)}/changes" title="Open every change this session made, as diffs. Select lines there to ask about them or ask for a change.">${icon("diff")}<span>${plural(files, "file")} changed</span>${x.additions || x.deletions ? `<span class="add">+${n_(x.additions)}</span><span class="del">−${n_(x.deletions)}</span>` : ""}<span class="ss-chg-go">View changes${icon("chev")}</span></a>`
     : `<span class="tg" title="${Array.isArray(x.files) ? esc(x.files.join("\n")) : "Files Claude changed"}">${plural(files, "file")} changed</span>`);
-  if (x.worktree_name) out.push(`<span class="tg wt" title="Works in this worktree">${icon("folder")}${esc(x.worktree_name)}</span>`);
+  const wts = (x.worktrees || []).length ? x.worktrees : x.worktree_name ? [{ name: x.worktree_name, made: false, exists: true }] : [];
+  wts.forEach(w => out.push(`<span class="tg wt${w.exists ? "" : " gone"}" title="${w.made ? "This session made this worktree" : "This session works in this worktree"}${w.exists ? "" : " (since removed)"}">${icon("folder")}${w.made ? "made " : ""}${esc(w.name)}</span>`));
   const [src, stone] = SS_SRC[x.source] || ["", ""]; if (src) out.push(`<span class="tg ${stone}">${src}</span>`);
   return out.join("");
 }
@@ -3376,23 +5047,34 @@ function ssTagList(x, full) {  // full: the session's own header, where tags can
 function ssNew(sug) {
   const list = (sug && sug.suggestions || []).slice(0, 4);
   return `<header class="ss-head"><div class="grow"><h1 class="ss-title">New session</h1>
-      <div class="ss-tags"><span class="tg">${esc(repoName())}</span><span class="brtag" id="ss-branch" title="The branch Claude will work on"></span><span class="tg wt" id="ss-wt-tag" hidden></span></div></div></header>
-    <div class="ss-conv ss-empty">${list.length ? `<div class="ss-quick"><span class="muted small">Suggestions</span>${list.map((x, i) => `<button class="chip ss-sug ${x.tone || ""}" data-sug="${i}" title="${esc(x.title)}"><span class="ss-sug-k">${esc(x.skill)}</span>${esc(x.title.length > 56 ? x.title.slice(0, 54) + "…" : x.title)}</button>`).join("")}</div>` : ""}</div>
+      <div class="ss-tags"><span class="tg">${esc(repoName())}</span><span class="brtag" id="ss-branch" title="The branch Claude will work on"></span><span class="tg wt" id="ss-wt-tag" hidden></span></div></div>
+      <button class="linkish small" data-ss-resume title="Continue a session from the terminal, the desktop app or an earlier one, by its ID">Resume a session…</button></header>
+
+    <div class="ss-conv ss-empty"><form class="ss-resume" data-ss-resume-form hidden><label for="ss-resume-id">Resume a session instead</label>
+      <div class="ss-resume-row"><input type="text" id="ss-resume-id" placeholder="Paste a session ID, or claude --resume …" autocomplete="off" spellcheck="false"><button class="btn small primary">Open</button><button type="button" class="btn small" data-ss-resume-x>Cancel</button></div>
+      <p class="muted small">Find it with <code>/status</code> in Claude Code, or in a session's header here. It continues where it left off, in its own folder.</p>
+      <div class="ss-resume-out" aria-live="polite"></div></form>${list.length ? `<div class="ss-quick"><span class="muted small">Suggestions</span>${list.map((x, i) => `<button class="chip ss-sug ${x.tone || ""}" data-sug="${i}" title="${esc(x.title)}"><span class="ss-sug-k">${esc(x.skill)}</span>${esc(x.title.length > 56 ? x.title.slice(0, 54) + "…" : x.title)}</button>`).join("")}</div>` : ""}</div>
     ${ssComposer({ isNew: true })}`;
 }
 
 function ssAll(list) {
   const f = state.ssFilter || "mine", all = list.sessions || [];
-  const pick = all.filter(s => f === "all" || (f === "background" ? s.source === "background" : s.source !== "background"));
+  const stale = all.filter(ssStale), picking = f === "stale";
+  const pick = picking ? stale : all.filter(s => f === "all" || (f === "background" ? s.source === "background" : s.source !== "background"));
   const day = t => { const d = (Date.now() - new Date(t || 0)) / 864e5; return d < 1 ? "Today" : d < 7 ? "This week" : d < 31 ? "This month" : "Earlier"; };
+  const old = pick.filter(ssStale);  // older than a week: these can be picked and deleted together, in any tab
   const groups = {}; pick.forEach(s => (groups[ssLive(s.state) ? "Live here" : day(s.updated)] = groups[ssLive(s.state) ? "Live here" : day(s.updated)] || []).push(s));
-  const row = s => `<a class="ss-row" href="#sessions/${esc(s.id)}" data-title="${esc((s.title + " " + (s.branch || "") + " " + (s.skills || []).join(" ") + " " + (s.issues || []).join(" ")).toLowerCase())}">
-      <span class="grow"><span class="ss-row-t">${esc(s.title)}</span><span class="ss-tags">${ssTagList(s)}</span></span>
-      <span class="ss-row-m"><span>${ago(s.updated)}</span>${s.cost ? `<span class="ss-row-c">${money(s.cost)}</span>` : ""}</span></a>`;
+  const del = s => ssLive(s.state) ? "" : `<button class="ss-ren ss-del" data-ss-del="${esc(s.id)}" title="Delete this session" aria-label="Delete ${esc(s.title)}">${icon("trash")}</button>`;
+  const box = s => ssStale(s) ? `<label class="rv-check" title="Select to delete (not used for more than ${SS_STALE_DAYS} days)"><input type="checkbox" data-ss-pick="${esc(s.id)}"></label>` : `<span class="rv-check ss-nopick" title="Used in the last ${SS_STALE_DAYS} days"></span>`;
+  const row = s => `${old.length ? `<div class="ss-pickrow">${box(s)}` : ""}<a class="ss-row" href="#sessions/${esc(s.id)}" data-title="${esc((s.title + " " + (s.branch || "") + " " + (s.skills || []).join(" ") + " " + (s.issues || []).join(" ")).toLowerCase())}">
+      <span class="grow"><span class="ss-row-t"><span data-ss-name>${esc(s.title)}</span><button class="ss-ren" data-ss-ren="${esc(s.id)}" title="Rename" aria-label="Rename ${esc(s.title)}">✎</button>${del(s)}</span><span class="ss-tags">${ssTagList(s)}</span></span>
+      <span class="ss-row-m"><span>${ago(s.updated)}</span>${s.cost ? `<span class="ss-row-c">${money(s.cost)}</span>` : ""}</span></a>${old.length ? "</div>" : ""}`;
   const chip = (k, l, n) => `<button class="pill${f === k ? " on" : ""}" data-ss-filter="${k}">${l} <span class="muted">${n}</span></button>`;
   return `<section class="ss-allbox"><div class="ss-all-h"><h1>All sessions</h1><a class="btn primary small" href="#sessions" data-ss-newbtn>New session</a><input type="search" id="ss-find" placeholder="Search by title, branch, skill or issue" autocomplete="off">
-      <span class="seg">${chip("mine", "Yours", all.filter(s => s.source !== "background").length)}${chip("background", "Background", all.filter(s => s.source === "background").length)}${chip("all", "All", all.length)}</span></div>
-    <div class="ss-scrollarea">${["Live here", "Today", "This week", "This month", "Earlier"].filter(g => groups[g]).map(g => `<div class="ss-grp">${g}</div><div class="box ss-list">${groups[g].map(row).join("")}</div>`).join("") || empty("No sessions yet", "Start one from New session. Sessions from your terminal and the desktop app show up here too.")}</div></section>`;
+      <span class="seg">${chip("mine", "Yours", all.filter(s => s.source !== "background").length)}${chip("background", "Background", all.filter(s => s.source === "background").length)}${chip("all", "All", all.length)}${stale.length || picking ? chip("stale", "Stale", stale.length) : ""}</span></div>
+    ${old.length ? `<div class="rv-bulk ss-stalebar"><label class="rv-check"><input type="checkbox" data-ss-all aria-label="Select every session older than a week"></label><span class="muted small">${picking ? `Not touched for more than ${SS_STALE_DAYS} days. Select the ones to delete.` : `${plural(old.length, "session")} here ${old.length === 1 ? "is" : "are"} older than a week: tick them, or the box to select them all, and delete them together.`}</span><span class="grow"></span><button class="btn small danger" data-ss-delsel disabled>${icon("trash")}Delete selected</button></div>`
+      : picking ? `<div class="rv-bulk ss-stalebar"><span class="muted small">No session has gone more than ${SS_STALE_DAYS} days without use.</span></div>` : ""}
+    <div class="ss-scrollarea">${picking && !stale.length ? "" : ["Live here", "Today", "This week", "This month", "Earlier"].filter(g => groups[g]).map(g => `<div class="ss-grp">${g}</div><div class="box ss-list">${groups[g].map(row).join("")}</div>`).join("") || empty("No sessions yet", "Start one from New session. Sessions from your terminal and the desktop app show up here too.")}</div></section>`;
 }
 
 function ssComposer(o) {
@@ -3404,7 +5086,7 @@ function ssComposer(o) {
     <div class="ss-att" id="ss-att" hidden></div>
     <textarea id="ss-text" rows="1" placeholder="${o.fork ? "What should the new session do?" : o.isNew ? "Describe the task. / for skills, @ for files and folders" : o.saved ? "Write to continue this session here" : "Reply to Claude. / for skills, @ for files"}"></textarea>
     <div class="ss-comp-b"><button type="button" class="icon-btn ss-clip" id="ss-attach" title="Attach files or images. You can also drop them here or paste a screenshot.">${icon("clip")}</button><input type="file" id="ss-file" multiple hidden>
-      ${o.isNew ? ssWherePicker() : ""}${o.isNew || o.live ? seg("mode", SS_MODES, mode) : ""}
+      ${o.isNew ? ssWherePicker() : ""}${o.isNew || o.live ? seg("mode", SS_MODES, mode) : ""}${o.isNew ? modelPicker("", { def: "claude", key: "lfg.ss.model", label: false, title: "The model this session runs on" }) : ""}
       <span class="grow"></span><button class="btn primary small" id="ss-send">${o.fork ? "Start fork" : o.isNew ? "Start" : o.saved ? "Continue here" : "Send"}</button></div></div>`;
 }
 
@@ -3413,8 +5095,9 @@ function ssComposer(o) {
 function ssWherePicker() {
   const w = state.sess.where || {}, cur = w.branch || "", picked = state.branch && state.branch !== "-" ? state.branch : "";
   const wts = (w.worktrees || []).filter(x => x.kind === "lfg" || x.kind === "yours");
-  const opts = [["here", `Here · ${cur}`]];
-  wts.forEach(x => opts.push([`wt:${x.path}`, `Worktree · ${x.branch || x.name}`]));
+  const mainWt = (w.worktrees || []).find(x => x.kind === "main");
+  const opts = [["here", `Here · ${cur}${mainWt ? wtPrLabel(mainWt) : ""}`]];
+  wts.forEach(x => opts.push([`wt:${x.path}`, `Worktree · ${x.branch || x.name}${wtPrLabel(x)}`]));
   if (picked && picked !== cur && !wts.some(x => x.branch === picked)) opts.push([`br:${picked}`, `New worktree · ${picked}`]);
   opts.push(["new", "New worktree, new branch…"]);
   const pw = wts.find(x => x.branch === picked), def = picked && picked !== cur ? (pw ? `wt:${pw.path}` : `br:${picked}`) : "here";
@@ -3440,15 +5123,20 @@ function ssWhereValue(root) {
 }
 
 /* Worktrees: where each stands against the branch it was forked from, and merging it back (committed work only) */
+/* which pull request a worktree works for: a PR review's worktree, or the checkout a PR fix run edited */
+function wtPrTags(x) {
+  return (x.prs || []).map(p => `<a class="tg ${p.role === "review" ? "on" : "warn"}" href="${esc(p.href)}" title="${p.role === "review" ? `The worktree LFG reviews pull request #${p.n} in` : `${plural(p.runs, "fix run")} for the comments on pull request #${p.n} edited this checkout`}">${p.role === "review" ? `Review of #${p.n}` : `Fixes for #${p.n}`}</a>`).join("");
+}
+const wtPrLabel = x => (x.prs || []).map(p => p.role === "review" ? ` · review of #${p.n}` : ` · fixes for #${p.n}`).join("");
 function ssWorktrees(w) {
-  const rows = (w && w.worktrees || []).filter(x => x.kind === "lfg" || x.kind === "yours");
+  const rows = (w && w.worktrees || []).filter(x => x.kind === "lfg" || x.kind === "yours" || (x.prs || []).length);
   if (!rows.length) return "";
   const byBase = {}; rows.forEach(x => { if (x.base) (byBase[x.base] = byBase[x.base] || []).push(x); });
   const row = x => {
     const can = !x.dirty && x.ahead > 0, why = x.dirty ? `${plural(x.dirty, "uncommitted change")}: commit them in the worktree first` : !x.ahead ? `Nothing to merge into ${x.base}` : `Merge ${plural(x.ahead, "commit")} into ${x.base}`;
-    return `<div class="wt-row" data-wt="${esc(x.name)}"><span class="wt-ic">${icon("folder")}</span><span class="grow"><span class="wt-t"><b>${esc(x.name)}</b>${x.kind === "lfg" ? '<span class="tg on">LFG</span>' : '<span class="tg">yours</span>'}</span>
+    return `<div class="wt-row" data-wt="${esc(x.name)}"><span class="wt-ic">${icon("folder")}</span><span class="grow"><span class="wt-t"><b>${esc(x.name)}</b>${{ lfg: '<span class="tg on">LFG</span>', yours: '<span class="tg">yours</span>', main: '<span class="tg">main checkout</span>', review: '<span class="tg">PR review</span>' }[x.kind] || ""}${wtPrTags(x)}</span>
       <span class="ss-tags"><span class="brtag">${esc(x.branch || "detached")}</span>${x.base ? `<span class="muted small">→ ${esc(x.base)}</span>` : ""}${x.ahead ? `<span class="tg ok">${x.ahead} ahead</span>` : ""}${x.behind ? `<span class="tg">${x.behind} behind</span>` : ""}${x.dirty ? `<span class="tg warn">${x.dirty} uncommitted</span>` : ""}${x.sessions ? `<span class="tg">${plural(x.sessions, "session")}</span>` : ""}</span></span>
-      <span class="wt-a"><button class="btn small" data-wt-session="${esc(x.path)}">New session here</button>${x.base ? `<button class="btn small" data-wt-merge${can ? "" : " disabled"} title="${esc(why)}">Merge into ${esc(x.base)}</button>` : ""}${x.kind === "lfg" && x.base ? `<button class="btn small" data-wt-merge data-remove${can || (!x.dirty && !x.ahead) ? "" : " disabled"} title="${esc(can ? `Merge into ${x.base}, then remove the worktree and its branch` : !x.dirty ? "Nothing to merge: remove the worktree and its branch" : why)}">${can ? "Merge and remove" : "Remove"}</button>` : ""}</span></div>`;
+      <span class="wt-a">${x.kind === "review" ? "" : `<button class="btn small" data-wt-session="${esc(x.path)}">New session here</button>`}${x.base ? `<button class="btn small" data-wt-merge${can ? "" : " disabled"} title="${esc(why)}">Merge into ${esc(x.base)}</button>` : ""}${x.kind === "lfg" && x.base ? `<button class="btn small" data-wt-merge data-remove${can || (!x.dirty && !x.ahead) ? "" : " disabled"} title="${esc(can ? `Merge into ${x.base}, then remove the worktree and its branch` : !x.dirty ? "Nothing to merge: remove the worktree and its branch" : why)}">${can ? "Merge and remove" : "Remove"}</button>` : ""}</span></div>`;
   };
   const bulk = Object.entries(byBase).filter(([, xs]) => xs.filter(x => x.kind === "lfg").length > 1).map(([b, xs]) => `<div class="wt-bulk"><span class="grow">${plural(xs.filter(x => x.kind === "lfg").length, "LFG worktree")} forked from <b>${esc(b)}</b>. Merge them all back and remove them, here or in a terminal: <code>lfg worktree merge --all --into ${esc(b)} --remove</code></span><button class="btn small" data-wt-all="${esc(b)}">Merge all into ${esc(b)}</button></div>`).join("");
   return `<section class="wt-box"><div class="ss-all-h"><h1>Worktrees</h1><span class="muted small">Branches checked out in their own folders. Only committed work is merged; LFG never commits for you.</span></div>
@@ -3632,7 +5320,8 @@ function ssHead(d) {
         <button role="menuitem" data-menu="compact">${icon("compress")}Compact conversation</button>
         <hr><button role="menuitem" data-menu="export">${icon("download")}Export as Markdown</button>
         <button role="menuitem" data-menu="resume">${icon("terminal")}Copy terminal command</button>
-        <button role="menuitem" data-menu="rename">${icon("docs")}Rename</button></div></div>`;
+        <button role="menuitem" data-menu="rename">${icon("docs")}Rename</button>
+        ${ssLive(d.state) ? "" : `<hr><button role="menuitem" class="danger" data-menu="delete">${icon("trash")}Delete session</button>`}</div></div>`;
 }
 function ssDetail(d) {
   const live = ssLive(d.state), fork = state.ssFork && state.ssFork.sid === d.id ? state.ssFork : null;
@@ -3772,20 +5461,28 @@ function ssFit(root) {
   window.scrollTo(0, 0);
   // Text size zooms #view: the box's position is measured on screen, but --ss-h is set in the zoomed CSS pixels
   const zoom = parseFloat(getComputedStyle(view).zoom) || 1, pad = (parseFloat(getComputedStyle(view).paddingBottom) || 0) * zoom;
-  box.style.setProperty("--ss-h", Math.max(360, Math.floor((window.innerHeight - box.getBoundingClientRect().top - pad - 2) / zoom)) + "px");
+  box.style.setProperty("--ss-h", Math.max(360, Math.floor((window.innerHeight - termH() - box.getBoundingClientRect().top - pad - 2) / zoom)) + "px");
 }
 window.addEventListener("resize", () => { if ((location.hash.slice(1) || "").split("/")[0] === "sessions") ssFit(document); });
 
 /* What one session changed: every file it edited or created, as diffs, from its own transcript. The same diff view as
    Reviews (file tree, folding, filter), read-only. Shell commands that may also have changed files are listed. */
 async function ssChanges(id) {
-  const [c, d] = await Promise.all([api("session_changes", { id }), api("session", { id }).catch(() => ({}))]);
+  const into = state.branch && state.branch !== "-" ? state.branch : "";
+  const [c, d] = await Promise.all([api("session_changes", { id, into }), api("session", { id }).catch(() => ({}))]);
   state.sess = { d: null, id: null, changes: true };
   crumbs("sessions", d && d.title ? d.title : "Session", `#sessions/${id}`);
   const back = `<a class="btn small" href="#sessions/${esc(id)}">${icon("back")}Back to the session</a>`;
   if (!c || c.available === false) return `<div class="ssc">${back}${unavailable(c || {})}</div>`;
   // files outside the project (scratch notes, another repo) go under their own folder in the tree
+  // files in one of the repo's worktrees go under that worktree's folder (the server names them <worktree>/<path>)
   const files = c.files.map(f => f.outside ? Object.assign({}, f, { path: "Outside this project/" + f.path.split("/").pop(), full: f.path }) : f);
+  const wtBox = (c.worktrees || []).length ? `<div class="box ssc-wt">${c.worktrees.map(w => {
+    const why = w.branch === w.into ? `This worktree is on ${w.into} itself` : w.dirty && !w.ahead ? `${plural(w.dirty, "uncommitted change")}: commit them in the worktree first (a merge only takes commits)` : !w.ahead ? `Everything committed here is already in ${w.into}` : "";
+    const st = w.branch === w.into ? "" : w.ahead ? tagHtml(`${plural(w.ahead, "commit")} not in ${w.into}`, "warn") : w.dirty ? tagHtml("nothing committed yet", "") : tagHtml(`merged into ${w.into}`, "ok");
+    return `<div class="ssc-wt-row" data-wt="${esc(w.name)}"><span class="wt-ic">${icon("folder")}</span><span class="grow"><b>${esc(w.name)}</b> <span class="brtag">${esc(w.branch || "detached")}</span> ${st}${w.dirty ? tagHtml(`${w.dirty} uncommitted`, "") : ""}</span>
+      ${w.branch && w.branch !== w.into ? `<button class="btn small" data-ssc-merge="${esc(w.into)}"${why ? ` disabled title="${esc(why)}"` : ` title="Merge the committed work on ${esc(w.branch)} into ${esc(w.into)}"`}>${w.ahead || w.dirty ? `Merge into ${esc(w.into)}` : `In ${esc(w.into)}`}</button>` : ""}</div>`; }).join("")}
+    <p class="muted small">Files this session changed in a worktree are under that worktree's folder below. Merging takes only committed work, into ${into ? "the branch picked in the sidebar" : "the branch checked out now"}.</p></div>` : "";
   state.sscFiles = Object.fromEntries(files.map(f => [f.path, f.full || f.path]));  // shown path -> the real one
   state.dfOpen = { n: "ss-" + id, paths: [], shut: [], filter: "" };
   const total = files.reduce((a, f) => a + f.hunks.reduce((b, h) => b + h.lines.length, 0), 0);
@@ -3794,7 +5491,7 @@ async function ssChanges(id) {
     <ul>${c.shell.slice().reverse().map(x => `<li><code>${esc(x.command)}</code><span class="muted small">${ago(x.ts)}</span></li>`).join("")}</ul></details>` : "";
   return `<div class="ssc"><div class="ssc-h">${back}<div class="grow"><h1>What this session changed</h1>
       <p class="muted">${esc(d && d.title || "")}${d && d.title ? " · " : ""}${plural(files.length, "file")} · <span class="add">+${n_(c.additions)}</span> <span class="del">−${n_(c.deletions)}</span> · from the session's own record, so it shows exactly what Claude edited here, even after commits</p></div></div>
-    ${shell}
+    ${wtBox}${shell}
     ${files.length ? `<p class="muted small df-note">Drag down the line numbers, or click one and shift-click another, to ask about those lines or ask for a change. It goes into this same session, with the file and lines pointed out.</p>` : ""}
     ${files.length ? `<div class="df"><aside class="df-side"><div class="df-filter"><input type="search" id="df-filter" placeholder="Filter files…" aria-label="Filter files"></div>
       <div class="df-sum">${plural(files.length, "file")} · <span class="add">+${n_(c.additions)}</span> <span class="del">−${n_(c.deletions)}</span></div>
@@ -3802,6 +5499,20 @@ async function ssChanges(id) {
 }
 function wireSessChanges(root) {
   const id = (location.hash.match(/^#sessions\/([0-9a-f-]{36})\/changes/) || [])[1];
+  $$("[data-ssc-merge]", root).forEach(b => b.onclick = async () => {
+    const name = b.closest("[data-wt]").dataset.wt, into = b.dataset.sscMerge;
+    if (!confirm(`Merge the committed work in ${name} into ${into}?\n\nUncommitted changes stay in the worktree.`)) return;
+    const body = { repo: state.repo, name, into_branch: into };
+    b.disabled = true; b.textContent = "Merging…";
+    let r = await save("wt_merge", body);
+    if (r.ok && r.needs_merge_commit) {
+      if (!confirm(r.why + `\n\nThis creates a merge commit on ${into}.`)) { route({ soft: true }); return; }
+      r = await save("wt_merge", Object.assign({ merge_commit: true }, body));
+    }
+    if (!r.ok) alert(String(r.why || "Not merged.").replace(/`/g, ""));
+    else toastText(r.commits ? `Merged ${plural(r.commits, "commit")} into ${r.into} (${r.how})` : "Nothing to merge");
+    route({ soft: true });
+  });
   // select lines (drag down the numbers, or click then shift-click), then ask about them or ask for an edit: it goes
   // into this same session as the next message, with the file, the lines and what they say, so Claude knows exactly
   // what you mean
@@ -3867,16 +5578,53 @@ function wireSessChanges(root) {
   };
 }
 
+/* New session → Resume a session: paste an ID (or `claude --resume <id>`, or a transcript path); it opens in its own
+   project, ready to continue. */
+function wireResume(root) {
+  const btn = $("[data-ss-resume]", root), form = $("[data-ss-resume-form]", root);
+  if (!btn || !form) return;
+  const box = $("#ss-resume-id", form), out = $(".ss-resume-out", form);
+  btn.onclick = () => { form.hidden = !form.hidden; if (!form.hidden) box.focus(); };
+  $("[data-ss-resume-x]", form).onclick = () => { form.hidden = true; out.innerHTML = ""; };
+  box.onkeydown = e => { if (e.key === "Escape") { e.stopPropagation(); form.hidden = true; } };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (!box.value.trim()) return box.focus();
+    out.innerHTML = '<span class="spin"></span> Looking for it…';
+    const r = await api("session_find", { q: box.value });
+    const card = `<div class="ss-resume-hit"><b>${esc(r.title || "")}</b><span class="muted small">${r.branch ? `<span class="brtag">${esc(r.branch)}</span> · ` : ""}${r.updated ? `last active ${ago(r.updated)}` : ""}${r.cwd ? ` · <code title="${esc(r.cwd)}">${esc(r.cwd.split("/").slice(-2).join("/"))}</code>` : ""}</span></div>`;
+    if (!r.found) { out.innerHTML = `<span class="td-err">${fmtWhy(r.why || "Not found.")}</span>`; return; }
+    if (r.here) { location.hash = "#sessions/" + r.id; return; }
+    if (r.project) {
+      out.innerHTML = `${card}<p class="small">This session belongs to <b>${esc(r.project.name)}</b>.</p><p class="row"><button type="button" class="btn small primary" data-go-proj>Open it in ${esc(r.project.name)}</button></p>`;
+      $("[data-go-proj]", out).onclick = () => inboxGo({ repo: r.project.id, href: "#sessions/" + r.id });
+      return;
+    }
+    out.innerHTML = `${card}<p class="small">It's from a folder LFG doesn't know as a project${r.folder_exists ? "" : ", and that folder is gone"}. ${r.folder_exists ? "It can still be continued here: it runs in its own folder." : "It can be read, but not continued."}</p><p class="row"><button type="button" class="btn small${r.folder_exists ? " primary" : ""}" data-go-here>${r.folder_exists ? "Open it" : "Read it"}</button></p>`;
+    $("[data-go-here]", out).onclick = () => { location.hash = "#sessions/" + r.id; };
+  };
+}
 function wireSessions(root) {
+  fillModels(root);
   clearTimeout(ssPoll);
+  wireResume(root);
   if ($(".ssc", root)) return wireSessChanges(root);
   ssFit(root);
   const S = state.sess || {}, d = S.d;
   const go = async (what, body, btn, busy) => { const was = btn && btn.textContent; if (btn) { btn.disabled = true; if (busy) btn.textContent = busy; } const r = await save(what, Object.assign({ repo: state.repo }, body)); if (!r.ok) { if (btn) { btn.disabled = false; btn.textContent = was; } alert(String(r.why || "That didn't work.").replace(/`/g, "")); } return r; };
   // the list: filter and search
   $$("[data-ss-filter]", root).forEach(b => b.onclick = () => { state.ssFilter = b.dataset.ssFilter; route({ soft: true }); });
+  const picks = () => $$("[data-ss-pick]", root), delSel = $("[data-ss-delsel]", root), allBox = $("[data-ss-all]", root);
+  const pickCount = () => {
+    const n = picks().filter(c => c.checked).length;
+    if (delSel) { delSel.disabled = !n; delSel.innerHTML = `${icon("trash")}Delete ${n ? plural(n, "session") : "selected"}`; }
+    if (allBox) { allBox.checked = n > 0 && n === picks().length; allBox.indeterminate = n > 0 && n < picks().length; }
+  };
+  picks().forEach(c => c.onchange = pickCount);
+  if (allBox) allBox.onchange = () => { picks().filter(c => !c.closest(".ss-pickrow").querySelector(".ss-row").hidden).forEach(c => (c.checked = allBox.checked)); pickCount(); };
+  if (delSel) delSel.onclick = async () => { const ids = picks().filter(c => c.checked).map(c => c.dataset.ssPick); if (ids.length && await ssDelete(ids)) route({ soft: true }); };
   const find = $("#ss-find", root);
-  if (find) find.oninput = () => { const q = find.value.trim().toLowerCase(); $$(".ss-row", root).forEach(a => { a.hidden = !!q && !q.split(/\s+/).every(w => a.dataset.title.includes(w)); }); };
+  if (find) find.oninput = () => { const q = find.value.trim().toLowerCase(); $$(".ss-row", root).forEach(a => { a.hidden = !!q && !q.split(/\s+/).every(w => a.dataset.title.includes(w)); const pr = a.closest(".ss-pickrow"); if (pr) pr.hidden = a.hidden; }); };
   // the composer
   const ta = $("#ss-text", root), send = $("#ss-send", root), ac = $("#ss-ac", root);
   $$("[data-seg]", root).forEach(seg => $$("button", seg).forEach(b => b.onclick = () => {
@@ -3940,7 +5688,8 @@ function wireSessions(root) {
     if (!S.id) {
       const where = ssWhereValue(root);
       if (where.kind === "new" && !where.branch) { const n = $("#ss-wt-name", root); n.focus(); n.placeholder = "Name the new branch"; n.classList.add("need"); return; }
-      const r = await go("sess_start", { text, mode: segVal("mode"), where, attachments: files }, send, where.kind === "here" || where.kind === "worktree" ? "Starting…" : "Making the worktree…");
+      const msel = $("[data-model-sel]", root);
+      const r = await go("sess_start", { text, mode: segVal("mode"), where, attachments: files, model: msel ? msel.value : "" }, send, where.kind === "here" || where.kind === "worktree" ? "Starting…" : "Making the worktree…");
       if (r.ok) { clearComposer(); loadNavSessions(); location.hash = "#sessions/" + r.id; }
       return;
     }
@@ -4093,7 +5842,7 @@ function wireSessions(root) {
   };
   const wireHead = () => {
     const end = $("[data-ss-end]", head); if (end) end.onclick = async () => { if (confirm("End this session? Claude Code stops; you can continue the session later.")) { await go("sess_end", { id: S.id }, end); loadNavSessions(); route({ soft: true }); } };
-    const rename = async () => { const t = prompt("Name this session", d.title); if (t && t.trim()) { await go("sess_rename", { id: S.id, title: t }); loadNavSessions(); route({ soft: true }); } };
+    const rename = () => { const h = $("[data-ss-rename]", head); if (h) renameInPlace(h, S.id, d.title); };
     const ttl = $("[data-ss-rename]", head); if (ttl) ttl.onclick = rename;
     const more = $("[data-ss-more]", head), menu = $(".ss-menu", head);
     const close = () => { menu.hidden = true; more.setAttribute("aria-expanded", "false"); document.removeEventListener("click", outside, true); };
@@ -4103,6 +5852,7 @@ function wireSessions(root) {
       close();
       const k = b.dataset.menu;
       if (k === "rename") return rename();
+      if (k === "delete") { if (await ssDelete([S.id], d.title)) location.hash = "#sessions/all"; return; }
       if (k === "export") return ssDownload(`${(d.title || "session").replace(/[^\w.-]+/g, "-").slice(0, 60)}.md`, ssMarkdown(d));
       if (k === "resume") { await navigator.clipboard.writeText(`claude --resume ${S.id}`); return alert(`Copied: claude --resume ${S.id}\n\nRun it in this project's folder to carry on in a terminal.`); }
       if (k === "fork") { state.ssFork = { sid: S.id, at: "", label: "" }; route({ soft: true }); return; }
@@ -4257,8 +6007,13 @@ async function init() {
   $("#drawer-close").onclick = closeDrawer;
   const linked = new URLSearchParams(location.search).get("repo");  // opened from a macOS notification
   if (linked) { state.repo = linked; localStorage.setItem("lfg.repo", linked); history.replaceState(null, "", location.pathname + location.hash); }
+  // A workspace tab is one repo. It keeps that repo (the shared "last repo" must not pull it elsewhere); its
+  // branch is picked inside the tab with the branch selector, like anywhere else.
+  const wsBoot = window.__LFG_DESKTOP_WORKSPACE__;
+  if (wsBoot && wsBoot.repo) state.repo = wsBoot.repo;
   mountBell();
   setTimeout(loadNavSessions, 300);
+  setTimeout(pollInbox, 1500); setInterval(() => { if (!document.hidden) pollInbox(); }, 60000);
   $("#drawer").onclick = e => { if (e.target.id === "drawer") closeDrawer(); };
   document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
   try { state.rules = await api("rules"); } catch (e) { state.rules = null; }
@@ -4274,7 +6029,7 @@ async function init() {
   let welcomeShown = null;
   try { welcomeShown = sessionStorage.getItem("lfg.welcomeShown"); } catch (e) { /* ignore */ }
   const hashEmpty = !location.hash || location.hash === "#";
-  if (d && !d.complete && hashEmpty && !welcomeShown) {
+  if (d && !d.complete && hashEmpty && !welcomeShown && !window.__LFG_DESKTOP__) {
     try { sessionStorage.setItem("lfg.welcomeShown", "1"); } catch (e) { /* ignore */ }
     location.hash = "#onboarding";
   }
@@ -4282,12 +6037,29 @@ async function init() {
   state.repos = r.repos || [];
   if (!state.repos.some(x => x.id === state.repo)) state.repo = state.repos[0] ? state.repos[0].id : "";
   $("#repo").innerHTML = state.repos.map(x => `<option value="${esc(x.id)}" title="${esc(x.root || x.id)}" ${x.id === state.repo ? "selected" : ""}>${esc(x.name || x.id)}</option>`).join("") || "<option>no projects yet</option>";
-  $("#repo").onchange = async () => { state.repo = $("#repo").value; localStorage.setItem("lfg.repo", state.repo); state.navSess = []; await loadBranches(); refresh(); loadNavSessions(); };
+  if (wsBoot && wsBoot.repo) {
+    const sel = $("#repo"), name = repoName(wsBoot.repo);
+    sel.disabled = true;
+    sel.title = `This tab is the ${name} workspace. Open another repo with New tab (⌘T).`;
+    document.title = `${name} · LFG`;
+  }
+  $("#repo").onchange = async () => {
+    state.repo = $("#repo").value; localStorage.setItem("lfg.repo", state.repo); state.navSess = []; state.sess = null;
+    await loadBranches();
+    termRepoChanged();
+    const root = repoHome();
+    if (root !== null && location.hash !== root) { state.cache = {}; mapStatus(); location.hash = root; } else refresh();
+    loadNavSessions();
+  };
   $("#branch").onchange = () => { state.branch = $("#branch").value; localStorage.setItem(branchPref(), state.branch); refresh(); };
   window.onhashchange = route;
   await loadBranches();
+  if (wsBoot && wsBoot.branch && [...$("#branch").options].some(o => o.value === wsBoot.branch)) {
+    state.branch = wsBoot.branch; localStorage.setItem(branchPref(), state.branch); $("#branch").value = state.branch;
+  }
   mapStatus();
   route();
+  loadNavSessions();  // the sidebar's sessions, now that the project is known
   offerTours();
   checkUpdates();
 }
@@ -4307,4 +6079,13 @@ async function loadBranches() {
   sel.title = "Show runs and checks from one branch. The code map always follows the checked-out branch.";
 }
 function refresh() { state.cache = {}; mapStatus(); route(); }
+/* After switching repos, a page open on one item of the old repo (a review, a chat, a run, a doc, a todo, a conflict)
+   goes to that page's own start for the new repo; Studio opens a new chat. Pages that are the same for every repo
+   (settings, integrations, usage, skills, help) stay as they are. Returns the hash to go to, or null to stay. */
+const SAME_FOR_EVERY_REPO = ["settings", "tools", "integrations", "usage", "skills", "help"];
+function repoHome() {
+  const [page, ...rest] = (location.hash.slice(1) || "lfg").split("/");
+  if (SAME_FOR_EVERY_REPO.includes(page) || !rest.length) return null;
+  return "#" + page;
+}
 init();

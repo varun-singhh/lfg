@@ -456,6 +456,9 @@ def run_detail(rid, run):
         summary = _for_repo(summary, tl, d, rid)
         ready = {}  # its checks ran in the owner's repo, on the owner's code
     summary["current"] = owner == rid and C.read_text(C.lfg_path("runs", rid, "CURRENT")).strip() == run
+    if summary.get("fix") is not None:  # a PR fix run: the Claude Code session it ran in
+        from . import prreview as PR
+        summary["session"] = PR.run_session(d)
     return dict(summary, files=files, tasks_list=tl, owner_name=_repo_name(owner) if owner != rid else "",
                 checks=[dict({k: c.get(k) for k in ("name", "cmd", "exit", "seconds")},
                              tail=str(c.get("tail") or "")[-2000:]) for c in ready.get("checks", [])])
@@ -1097,7 +1100,8 @@ def _pentest_summary(v):
     {"critical": 1, "high": 2, ..., "recommendation": "..."} reads as "1 critical, 2 high. <recommendation>"."""
     if not isinstance(v, dict):
         return v
-    sev = ", ".join("%d %s" % (v[k], k) for k in ("critical", "high", "medium", "low") if isinstance(v.get(k), int) and v[k])
+    sev = ", ".join("%d %s" % (v[k], k) for k in ("critical", "high", "medium", "low")
+                    if isinstance(v.get(k), int) and v[k])
     rest = v.get("recommendation") or v.get("verdict") or v.get("text") or ""
     out = ". ".join(x for x in (("Found " + sev) if sev else "", str(rest).strip()) if x)
     return out or None
@@ -1278,9 +1282,10 @@ def usage(rid, days=30):
     if every.get("available"):
         out["days"], out["models"] = every["days"], every["models"]
         out["spend"] = {"available": True, "today": every["spend"]["today"], "7d": every["spend"]["7d"],
-                        "30d": every["spend"]["30d"], "source": "lfg",
-                        "models": [{"model": m["model"], "usd": round(m["usd"], 2)} for m in every["models"]
-                                   if m["usd"] >= 0.01]}
+                        "30d": every["spend"]["30d"], "range": every["spend"].get("range", every["spend"]["30d"]),
+                        "source": "lfg", "models": [{"model": m["model"], "usd": round(m["usd"], 2)}
+                                                    for m in every["models"] if m["usd"] >= 0.01]}
+        out["unpriced"] = every.get("unpriced") or []
     elif every.get("pending"):
         out["spend"] = dict(out["spend"], pending=True) if not out["spend"].get("available") else out["spend"]
     if not os.path.exists(p):
