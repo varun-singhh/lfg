@@ -340,6 +340,9 @@ def api(view, q):
         return dash.security(rid, _arg(q, "branch"))
     if view == "branches":
         return dash.branches(rid)
+    if view == "updates_job":
+        from . import updates as UP
+        return dict(UP.job(), source=UP.source_root(), status_now=UP.status())
     if view == "usage":
         return dash.usage(rid, int(_arg(q, "days")) if (_arg(q, "days") or "").isdigit() else 30)
     if view == "graphs":
@@ -512,6 +515,12 @@ def save(what, body):
         try:
             return CS.check_models()
         except CS.Invalid as e:
+            raise S.Invalid(str(e)) from None
+    if what == "updates_apply":
+        from . import updates as UP
+        try:
+            return dict(UP.apply(bool(body.get("confirmed"))), ok=True)
+        except ValueError as e:
             raise S.Invalid(str(e)) from None
     if what == "updates_check":
         from . import updates as UP

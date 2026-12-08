@@ -739,7 +739,7 @@ async function checkUpdates() {
   box.innerHTML = `<div class="promo" role="region" aria-label="Update available">
     <div class="grow">
       <div class="promo-title"><span class="tag">Update</span> LFG ${esc(upd.upstream)} is available</div>
-      <div class="promo-text">You have ${esc(upd.current)}. In your LFG clone run <code id="upd-cmd">git pull && ./install.sh</code> <button class="btn small" data-copy="upd-cmd">Copy</button>, then restart <code>lfg ui</code>.</div>
+      <div class="promo-text">You have ${esc(upd.current)}. <button class="btn small primary" data-update-open>See what's new and update</button></div>
       ${upd.notes ? `<details class="promo-notes"><summary>What's new</summary><div class="md">${md(upd.notes)}</div></details>` : ""}
     </div>
     <button class="icon-btn" id="update-close" aria-label="Close" title="Don't show for this version">&times;</button>
@@ -5987,7 +5987,7 @@ function drawSideVersion(u, checking) {
   if (!box || !u) return;
   const tip = u.error && !u.upstream ? `Couldn't reach GitHub: ${u.error}` : u.checked_at ? `Checked ${ago(u.checked_at)}` : "Not checked yet";
   box.innerHTML = `<span class="side-ver-n" title="LFG runs only on this computer">LFG v${esc(u.current)}</span>
-    ${u.update_available ? `<a class="tag blue side-upd" href="#settings" title="In your LFG clone run ${esc(u.command)}">${esc(u.upstream)} available</a>` : `<span class="side-ok" title="${esc(tip)}">${u.checked_at ? "up to date" : ""}</span>`}
+    ${u.update_available ? `<button type="button" class="tag blue side-upd" data-update-open title="See what's new and update">${esc(u.upstream)} available</button>` : `<span class="side-ok" title="${esc(tip)}">${u.checked_at ? "up to date" : ""}</span>`}
     <button class="icon-btn side-chk${checking ? " spinning" : ""}" id="side-chk" title="Check for updates · ${esc(tip)}" aria-label="Check for updates"${checking ? " disabled" : ""}><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>`;
   $("#side-chk", box).onclick = async () => {
     drawSideVersion(u, true);
@@ -5995,6 +5995,41 @@ function drawSideVersion(u, checking) {
     drawSideVersion(r.ok === false ? u : r, false);
   };
 }
+/* The update sheet: what's new, the exact command, and Update now, which runs that command in your clone
+   (git pull, then ./install.sh) only when you click it. */
+let updPoll = null;
+async function openUpdate() {
+  let u; try { u = await api("updates"); } catch (e) { return; }
+  const cmd = u.command || "git pull && ./install.sh";
+  openDrawer(`LFG ${u.upstream || ""} is available`, `<div class="readable upd">
+    <p class="muted">You have ${esc(u.current)}. ${u.notes ? "Here's what's new:" : ""}</p>
+    ${u.notes ? `<div class="md upd-notes">${md(u.notes)}</div>` : ""}
+    <div class="upd-box" id="upd-box">
+      <button class="btn primary" id="upd-go">Update now</button>
+      <span class="muted small">Runs <code>${esc(cmd)}</code> in your LFG clone. Your settings, runs and sessions stay as they are.</span>
+    </div>
+    <p class="muted small">Prefer the terminal? In your LFG clone run <code id="upd-cmd">${esc(cmd)}</code> <button class="btn tiny" data-copy="upd-cmd">Copy</button></p>
+  </div>`);
+  $("#upd-go").onclick = async () => {
+    const box = $("#upd-box");
+    const r = await save("updates_apply", { confirmed: true });
+    if (!r.ok) { box.innerHTML = `<p class="td-err small">${fmtWhy(r.why || "It didn't start.")}</p>`; return; }
+    const paint = async () => {
+      let j; try { j = await api("updates_job"); } catch (e) { updPoll = setTimeout(paint, 1500); return; }
+      const log = (j.log || []).length ? `<pre class="raw upd-log">${esc(j.log.join("\n"))}</pre>` : "";
+      if (j.status === "running") { box.innerHTML = `<div class="upd-step"><span class="spin"></span>${esc(j.step || "Updating…")}</div>${log}`; updPoll = setTimeout(paint, 1200); return; }
+      if (j.status === "done") {
+        box.innerHTML = `<div class="callout ok"><b>Updated${j.version ? " to " + esc(j.version) : ""}.</b> ${window.__LFG_DESKTOP__
+          ? "Quit LFG from the menu bar and open it again to finish."
+          : "Restart the dashboard to finish: in the terminal running <code>lfg ui</code>, press Ctrl-C and run it again."}</div>${log}`;
+        return;
+      }
+      box.innerHTML = `<p class="td-err small">${esc(j.error || "The update stopped.")}</p>${log}`;
+    };
+    clearTimeout(updPoll); paint();
+  };
+}
+document.addEventListener("click", e => { if (e.target.closest("[data-update-open]")) { e.preventDefault(); openUpdate(); } });
 async function sideVersion() { try { drawSideVersion(await api("updates")); } catch (e) { /* offline: leave the name */ } }
 async function init() {
   const brand = $(".brand"); if (brand) brand.innerHTML = logoSvg(20);

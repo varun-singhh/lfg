@@ -1,6 +1,7 @@
 """Unit tests for onboarding, updates, and related CLI commands.
 Tests run with LFG_HOME pointed at a temp dir. Stdlib only."""
 import json
+import shutil
 import os
 import subprocess
 import sys
@@ -587,7 +588,6 @@ class UIApiTest(unittest.TestCase):
         self.assertEqual(len(result["pages"]), len(OB.NAV_ORDER))
 
 
-import shutil  # noqa: E402
 
 if __name__ == "__main__":
     unittest.main()
@@ -879,3 +879,48 @@ class GitHubStarTest(unittest.TestCase):
             self.assertIsNone(self.G.ask_once(inp=lambda q: "y", out=lambda *a: None))
             self.assertFalse(self.G.star()["starred"])
         self.assertEqual(self.puts(), [])
+
+
+class UpdateNowTest(unittest.TestCase):
+    def setUp(self):
+        from lfgcore import updates as UP
+        self.UP = UP
+        self.home = tempfile.mkdtemp(prefix="lfg-upd-")
+        self.addCleanup(shutil.rmtree, self.home, True)
+        p = mock.patch.object(C, "LFG_HOME", os.path.join(self.home, ".lfg"))
+        p.start()
+        self.addCleanup(p.stop)
+        UP._JOB.update(status="idle", step="", log=[], error="", version="")
+
+    def test_needs_a_click_and_a_real_clone(self):
+        with self.assertRaises(ValueError):
+            self.UP.apply(confirmed=False)
+        with mock.patch.object(self.UP, "source_root", return_value=""):
+            with self.assertRaises(ValueError):
+                self.UP.apply(confirmed=True)
+
+    def test_clone_must_be_lfgs_repo(self):
+        root = os.path.join(self.home, "lfg")
+        os.makedirs(os.path.join(root, "plugin", ".claude-plugin"))
+        open(os.path.join(root, "install.sh"), "w").close()
+        open(os.path.join(root, "plugin", ".claude-plugin", "plugin.json"), "w").close()
+        self.UP.record_source(root)
+        ok = subprocess.CompletedProcess([], 0, "git@github.com:varun-singhh/lfg.git\n", "")
+        other = subprocess.CompletedProcess([], 0, "git@github.com:someone/else.git\n", "")
+        with mock.patch.object(C, "run", return_value=ok), mock.patch.object(C, "LFG_ROOT", "/nowhere"), \
+                mock.patch.object(C, "HOME", self.home):
+            self.assertEqual(self.UP.source_root(), os.path.realpath(root))
+        with mock.patch.object(C, "run", return_value=other), mock.patch.object(C, "LFG_ROOT", "/nowhere"), \
+                mock.patch.object(C, "HOME", "/nowhere"):
+            self.assertEqual(self.UP.source_root(), "")
+
+    def test_a_failed_pull_stops_before_installing(self):
+        calls = []
+
+        def step(argv, cwd, label):
+            calls.append(argv[0] if argv[0] != "git" else "git pull")
+            return 1  # git pull fails
+        with mock.patch.object(self.UP, "_run_step", side_effect=step):
+            self.UP._apply("/tmp/clone", "1.0.0")
+        self.assertEqual(calls, ["git pull"])
+        self.assertEqual(self.UP.job()["status"], "error")

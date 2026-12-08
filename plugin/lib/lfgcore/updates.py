@@ -2,12 +2,15 @@
 once per `updates.check_interval_hours` while the dashboard is open, or on `lfg update`. Two plain GETs with a
 User-Agent; nothing about the user or their code is sent. `updates.auto_check: false` stops the automatic check.
 The result is cached in ~/.lfg/state/updates.json; a failed check keeps the last good answer. LFG never updates
-itself: the user runs `git pull && ./install.sh` in their clone.
+on its own: the user runs `git pull && ./install.sh` in their clone, or clicks Update now in the dashboard, which
+runs exactly that (apply()).
 Author: Varun Singh.
 """
 import datetime
 import json
+import os
 import re
+import subprocess
 import threading
 import urllib.request
 
@@ -112,3 +115,85 @@ def status_and_maybe_check():
     if due() and not _lock.locked():
         threading.Thread(target=check, daemon=True).start()
     return status()
+
+
+# ---------------------------------------------------------------- Update now (the user's click runs the command)
+
+_JOB = {"status": "idle", "step": "", "log": [], "error": "", "version": ""}
+_JOB_LOCK = threading.Lock()
+
+
+def _source_file():
+    return C.lfg_path("state", "source.json")
+
+
+def record_source(root):
+    """Remember the clone LFG was installed from (setup calls this), so Update now knows where to pull."""
+    try:
+        C.ensure_dir(os.path.dirname(_source_file()))
+        C.write_json(_source_file(), {"root": os.path.realpath(root)})
+    except OSError:
+        pass
+
+
+def _is_lfg_clone(root):
+    if not root or not os.path.isfile(os.path.join(root, "install.sh")) or \
+            not os.path.isfile(os.path.join(root, "plugin", ".claude-plugin", "plugin.json")):
+        return False
+    cp = C.run(["git", "-C", root, "remote", "get-url", "origin"], timeout=10)
+    return cp.returncode == 0 and REPO in (cp.stdout or "")
+
+
+def source_root():
+    """The user's LFG clone: the one setup recorded, else LFG_ROOT when it is a clone, else ~/lfg (the README's
+    install path). '' when none is found."""
+    rec = (C.read_json(_source_file(), {}) or {}).get("root")
+    for root in (rec, C.LFG_ROOT, os.path.join(C.HOME, "lfg")):
+        if root and _is_lfg_clone(root):
+            return os.path.realpath(root)
+    return ""
+
+
+def job():
+    return dict(_JOB, log=list(_JOB["log"][-12:]))
+
+
+def _run_step(argv, cwd, step):
+    _JOB["step"] = step
+    proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            stdin=subprocess.DEVNULL, env=dict(os.environ, NONINTERACTIVE="1"))
+    for line in proc.stdout:
+        line = line.rstrip()
+        if line:
+            _JOB["log"].append(line[:300])
+            del _JOB["log"][:-200]
+    return proc.wait()
+
+
+def _apply(root, version):
+    try:
+        label = "Getting %s from GitHub" % (version or "the update")
+        if _run_step(["git", "-C", root, "pull", "--ff-only"], root, label):
+            raise RuntimeError("`git pull` didn't finish: your clone has changes it can't fast-forward over. "
+                               "Run `git pull` in %s and resolve it, then try again." % root)
+        if _run_step([os.path.join(root, "install.sh"), "--yes"], root, "Installing"):
+            raise RuntimeError("the installer stopped; see the log below, or run ./install.sh in %s" % root)
+        _JOB.update(status="done", step="Installed")
+    except Exception as e:  # noqa: BLE001 - reported to the page
+        _JOB.update(status="error", error=str(e)[:400], step="")
+
+
+def apply(confirmed=False):
+    """Update now: `git pull --ff-only` in the user's clone, then its `./install.sh --yes`. Runs only on the
+    user's click; the running dashboard keeps its old code until it is restarted."""
+    if not confirmed:
+        raise ValueError("confirmation required")
+    root = source_root()
+    if not root:
+        raise ValueError("couldn't find your LFG clone; run `git pull && ./install.sh` where you cloned LFG")
+    with _JOB_LOCK:
+        if _JOB["status"] == "running":
+            return job()
+        _JOB.update(status="running", step="Starting", log=[], error="", version=status().get("upstream") or "")
+    threading.Thread(target=_apply, args=(root, _JOB["version"]), daemon=True).start()
+    return dict(job(), root=root)
