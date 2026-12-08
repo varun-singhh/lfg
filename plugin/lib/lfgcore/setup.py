@@ -537,6 +537,10 @@ def _repos_with_graphs():
 # ---------------------------------------------------------------- what's new (printed once after an update)
 
 WHATS_NEW = {
+    "1.0.0": ["LFG Desktop is here: a native Mac app for the LFG you already have. Open `lfg ui` and click "
+              "Install LFG Desktop, or run `lfg desktop install`.",
+              "Overview: every repo and branch, with what needs you first. A simpler sidebar you can drag and hide.",
+              "Clean Usage and Memory charts, a ⌘K command palette, and Sky themes in Settings → Appearance."],
     "0.4.0": ["Resolve conflicts: check two branches, see each conflicting part side by side with a plain summary, "
               "and merge in one click; update your PR stacks bottom first. Open `lfg ui` → Conflicts.",
               "Needs you: one page for everything waiting on you across your projects.",
