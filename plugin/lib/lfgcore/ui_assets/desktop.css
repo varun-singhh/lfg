@@ -553,3 +553,11 @@ body.has-sky .ov-branch.tone-quiet, body.has-sky .stat, body.has-sky .box, body.
 .dk-help ol { margin: 8px 0 4px; padding-left: 18px; display: grid; gap: 4px; }
 .dk-help p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
 .dk-note code { font-size: 11.5px; }
+
+/* ---------------------------------------------------------------- Update sheet */
+button.side-upd { border: 0; cursor: pointer; font: inherit; }
+button.side-upd:hover { filter: brightness(1.12); }
+.upd-notes { max-height: 46vh; overflow: auto; border: 1px solid var(--line); border-radius: 10px; padding: 4px 16px; margin: 8px 0 16px; }
+.upd-box { display: grid; gap: 10px; justify-items: start; padding: 14px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+.upd-step { display: flex; align-items: center; gap: 9px; font-size: 13.5px; }
+.upd-log { max-height: 180px; overflow: auto; font-size: 11.5px; width: 100%; margin: 0; }

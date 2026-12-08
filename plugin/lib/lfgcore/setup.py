@@ -621,6 +621,9 @@ def install_files(log=print):
             shutil.copy2(f, C.lfg_path("plugin", "skills", n, "SKILL.md"))
             log("    kept your dashboard edit of /lfg:%s" % n)
     os.chmod(C.lfg_path("plugin", "bin", "lfg"), 0o755)
+    if os.path.isdir(os.path.join(src_root, ".git")):
+        from . import updates as UP
+        UP.record_source(src_root)  # where the dashboard's Update now pulls from
     for d in ("graphs", "repos", "runs", "secintel", "strix", "feedback", "playbooks", "ui/static", "vendor",
               "state"):
         C.ensure_dir(C.lfg_path(d))
