@@ -88,6 +88,12 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          # Without a Developer ID certificate, sign ad hoc ("-"): Apple Silicon needs at least that to launch it.
+          # Notarization only runs with a real identity and Apple ID.
+          if [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+            export APPLE_SIGNING_IDENTITY="-"
+            unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
           npm install --no-audit --no-fund
           npx tauri build --target universal-apple-darwin --bundles app,dmg
 
