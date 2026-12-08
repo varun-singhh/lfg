@@ -2,7 +2,9 @@
 
 All notable changes to LFG. The version lives in `plugin/.claude-plugin/plugin.json`.
 
-## 0.4.0 (2026-12-08)
+## 1.0.0 (2026-12-08)
+
+**LFG Desktop is here.** A native Mac app for the LFG you already have: repo tabs, a menu-bar view of memory and Claude usage, native notifications and shortcuts. After this update, open the dashboard (`lfg ui`) and click **Install LFG Desktop**, or run `lfg desktop install`. The browser dashboard keeps working as before.
 
 ### Added
 - **LFG Desktop (Tauri, macOS)** — a local-first desktop shell around the existing dashboard and Python engine. It reuses `~/.lfg` in place, starts a private loopback engine with a per-launch token, and adds a native window, menu-bar tray, global Quick Ask (`⌘⇧Space`), notifications, and a Desktop panel with Keep Awake, memory pressure, VS Code/Cursor, iTerm2 and Finder actions. No account, telemetry, server, or brain sync. See [docs/desktop.md](docs/desktop.md).
