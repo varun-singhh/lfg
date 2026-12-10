@@ -1061,3 +1061,66 @@ body.term-open .view.ed-full { height: calc(100vh - 48px - var(--term-h, 280px))
 .ed-fp-foot { display: flex; gap: 16px; padding: 7px 14px; border-top: 1px solid var(--line); font-size: 11px; color: var(--faint); }
 html[data-material="glass"] .ed-fp { background: color-mix(in srgb, var(--surface) 84%, transparent);
   -webkit-backdrop-filter: blur(20px) saturate(170%); backdrop-filter: blur(20px) saturate(170%); }
+
+/* ---------------------------------------------------------------- Editor: comments under picked lines */
+.ed-cmt { margin: 6px 12px 10px 52px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--surface);
+  box-shadow: 0 6px 18px -10px rgba(0, 0, 0, .25); font: 13px/1.5 var(--sans); overflow: hidden; }
+.ed-cmt-h { display: flex; align-items: center; gap: 8px; padding: 7px 12px; font-size: 12px; font-weight: 600;
+  color: var(--text-2); background: var(--soft, var(--hover)); border-bottom: 1px solid var(--line); }
+.ed-cmt textarea { display: block; width: calc(100% - 24px); margin: 10px 12px 0; padding: 8px 10px; resize: vertical;
+  font: 13px/1.45 var(--sans); color: var(--text); background: var(--page); border: 1px solid var(--line-2); border-radius: 6px; outline: none; }
+.ed-cmt textarea:focus { border-color: var(--blue); box-shadow: 0 0 0 3px var(--focus); }
+.ed-cmt-a { display: flex; align-items: center; gap: 6px; padding: 8px 12px 10px; }
+.ed-cmt-hint { font-size: 11px; color: var(--faint); }
+.ed-go.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+.ed-go.primary:hover { filter: brightness(1.08); }
+.ed-cmt-msgs { padding: 4px 0; max-height: 420px; overflow: auto; }
+.ed-msg { padding: 8px 12px; display: grid; grid-template-columns: 34px 1fr; gap: 8px; }
+.ed-msg + .ed-msg { border-top: 1px dashed var(--line); }
+.ed-msg > b { font-size: 11.5px; color: var(--muted); padding-top: 1px; }
+.ed-msg.ai > b { color: var(--blue); }
+.ed-msg .md { min-width: 0; overflow-wrap: anywhere; }
+.ed-msg .md p:first-child { margin-top: 0; } .ed-msg .md p:last-child { margin-bottom: 0; }
+.ed-cmt-reply { display: flex; align-items: flex-end; gap: 6px; padding: 8px 12px 10px; border-top: 1px solid var(--line); }
+.ed-cmt-reply textarea { margin: 0; width: auto; flex: 1; resize: none; min-height: 32px; }
+.ed-cmt-del, .ed-cmt-link { border: 0; background: none; font: 12px var(--sans); color: var(--muted); cursor: pointer; padding: 2px 4px; text-decoration: none; }
+.ed-cmt-del:hover { color: var(--red, #dc2626); } .ed-cmt-link:hover { color: var(--blue); }
+.ed-pick-bar { display: none; }
+
+/* The side panel only has the Explorer now: no tab strip above it */
+.ed-side .ed-activity { display: none; }
+/* find panel: a little more room */
+.ed-fp-scope { padding: 12px 12px 2px; gap: 6px; }
+.ed-fp-scope button { padding: 8px 12px; }
+.ed-fp-row { padding: 10px 14px 0; gap: 8px; }
+.ed-fp-row .ed-go { height: 34px; padding: 0 14px; white-space: nowrap; }
+.ed-fp-rrow { padding-top: 8px; }
+.ed-fp-msg { padding: 10px 18px 6px; }
+.ed-fp-list { padding: 0 10px 10px; }
+.ed-fp-hit { padding: 5px 10px; }
+.ed-fp-file { padding: 10px 10px 4px; }
+.ed-fp-foot { padding: 9px 18px; }
+
+/* Help, pinned in the sidebar footer */
+.side-help { display: flex; align-items: center; gap: 10px; padding: 7px 10px; margin: 0 -2px; border-radius: 7px;
+  color: var(--text-2); text-decoration: none; font-size: 14px; }
+.side-help .ico, .side-help svg { width: 17px; height: 17px; flex: none; }
+.side-help:hover { background: var(--hover); color: var(--text); }
+.side-help.on { background: var(--active); color: var(--blue); }
+body.rail .side-help { justify-content: center; padding: 8px 0; margin: 0; }
+body.rail .side-help span { display: none; }
+
+/* Sessions: ⋮ on hover, the session menu, your tags, the Pinned group */
+.ss-dots { border: 0; background: none; color: var(--faint); cursor: pointer; font-size: 15px; line-height: 1;
+  width: 20px; height: 20px; border-radius: 5px; padding: 0; flex: none; opacity: 0; transition: opacity .12s; }
+.ns-item:hover .ss-dots, .ss-row:hover .ss-dots, .ss-dots:focus-visible { opacity: 1; }
+.ns-item:hover .ns-w { display: none; }
+.ss-dots:hover { background: var(--hover); color: var(--text); }
+.ss-ctx { position: fixed; z-index: 80; min-width: 190px; padding: 5px; }
+.ss-ctx button[role="menuitem"] { display: flex; align-items: center; gap: 9px; width: 100%; }
+.ss-ctx .ico, .ss-ctx svg { width: 15px; height: 15px; }
+.ss-ctx-tags { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 8px 6px; }
+.ss-ctx-tags .tg { cursor: pointer; border: 0; font: inherit; font-size: 11px; }
+.tg.ulabel { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--blue); }
+.ns-sub { padding: 8px 10px 3px 32px; font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+body.rail .ns-sub { display: none; }

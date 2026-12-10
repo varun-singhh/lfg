@@ -1102,8 +1102,16 @@ def changed_patches(root, paths=None, limit=120000):
     return "\n".join(out)
 
 
-def ask(rid, root, question, diff, files=None):
-    """A read-only Claude session about the diff. Returns its session id."""
+SIDE_CHAT = ("Ask · ", "Fix · ")  # titles of the Editor's side chats; the Studio groups them together
+
+
+def _anchor(anchor):
+    return re.sub(r"[^\w./:@+-]+", "", str(anchor or ""))[:160]
+
+
+def ask(rid, root, question, diff, files=None, anchor="", shown=""):
+    """A read-only Claude session about the diff (or picked lines). Returns its session id. Its title,
+    "Ask · <path>:L<from>-<to> · <question>", lets the Editor put the conversation back under those lines."""
     from . import claudesess as CS
     question = str(question or "").strip()
     if not question:
@@ -1113,7 +1121,9 @@ def ask(rid, root, question, diff, files=None):
         "file, and do not run commands that change anything. Read files if you need context, then answer in "
         "your reply.\n\nQuestion: %s\n\nFiles: %s\n\nDiff:\n%s"
         % (question[:4000], ", ".join(files or [])[:2000] or "(all changed files)", (diff or "")[:90000]))
-    return CS.start(rid, root, prompt, mode="plan", title="Changes: " + question[:60])
+    label = _anchor(anchor) or ", ".join(files or [])[:80]
+    shown = str(shown or question).strip().replace("\n", " ")
+    return CS.start(rid, root, prompt, mode="plan", title=SIDE_CHAT[0] + label + " · " + shown[:60])
 
 
 def fix_start(rid, root, problem, files=None):
@@ -1133,7 +1143,8 @@ def fix_start(rid, root, problem, files=None):
         "Make the smallest correct change, then summarise what you changed.\n\nProblem: %s\n\nFiles:\n%s"
         % (problem[:6000], "\n".join("- " + p for p in (files or []))[:4000] or "- (the changed files)"))
     try:
-        res = CS.start(rid, root, prompt, mode="acceptEdits", title="Fix: " + problem[:60],
+        title = SIDE_CHAT[1] + problem.strip().replace("\n", " ")[-60:]
+        res = CS.start(rid, root, prompt, mode="acceptEdits", title=title,
                        where={"kind": "worktree", "path": wt["path"]})
     except Exception:
         try:

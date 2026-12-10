@@ -541,6 +541,9 @@ def _repos_with_graphs():
 # ---------------------------------------------------------------- what's new (printed once after an update)
 
 WHATS_NEW = {
+    "1.4.0": ["Comment on code like a GitHub review: in the Editor's Changes view, pick lines and Ask LFG or Fix with "
+              "LFG right under them, then reply back and forth. These side chats are grouped in Studio until you "
+              "delete them."],
     "1.3.0": ["Editor: errors as you type, git change markers, a Changes view (revert, Ask LFG, Fix with LFG), "
               "format on save, ⌘-hover for where a name is used and ⌘-click to jump. `lfg .` opens a repo in it.",
               "⌘[ and ⌘] go back and forward, a Glass look (Settings → Appearance), and LFG remembers your sidebar "

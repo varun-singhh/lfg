@@ -1724,10 +1724,17 @@
   }
   async function fpReplaceAll() {
     if (!FP.q) return;
-    if (FP.scope === "file") { ED.find.replaceText = FP.repl; replaceAllInFile(); return fpRun(); }
+    if (FP.scope === "file") {
+      const n = ED.find.ranges.length;
+      if (!n) return toast("No matches to replace");
+      if (!confirm(`Replace ${n}${ED.find.capped ? "+" : ""} match${n === 1 ? "" : "es"} of "${FP.q}" with "${FP.repl}" in ${activeTab().path.split("/").pop()}?\n\nYou can undo with ⌘Z until you save.`)) return;
+      ED.find.replaceText = FP.repl; replaceAllInFile(); return fpRun();
+    }
     const paths = [...new Set(FP.hits.map(h => h.path))];
     if (!paths.length) return toast("No matches to replace");
-    if (!confirm(`Replace ${FP.hits.length} match${FP.hits.length === 1 ? "" : "es"} in ${paths.length} file${paths.length === 1 ? "" : "s"} with "${FP.repl}"?\n\nThis edits the files on disk. Open files are reloaded.`)) return;
+    const total = FP.total || FP.hits.length;
+    const list = paths.slice(0, 8).map(p => "  • " + p + " (" + FP.hits.filter(h => h.path === p).reduce((a, h) => a + (h.n || 1), 0) + ")").join("\n");
+    if (!confirm(`Replace ${total} match${total === 1 ? "" : "es"} of "${FP.q}" with "${FP.repl}" in ${paths.length} file${paths.length === 1 ? "" : "s"}?\n\n${list}${paths.length > 8 ? "\n  • …and " + (paths.length - 8) + " more" : ""}\n\nThis edits the files on disk. Open files are reloaded.`)) return;
     const folder = FP.scope === "folder" ? fpFolder() : "";
     const r = await save("editor_replace", { repo: repoId(), q: FP.q, replacement: FP.repl, regex: FP.regex, case: FP.case,
                                              word: FP.word, include: folder ? folder + "/" : "", exclude: "", paths });
@@ -2099,12 +2106,11 @@
     } catch (e) { /* show what we have */ }
     if (c.path !== path) return;
     c.files[path] = { head, cur };
-    main.innerHTML = changeFileHtml(path, code, head, cur, exists) +
-      askBoxHtml() + fixBoxHtml();
+    main.innerHTML = (ED.fix ? fixBoxHtml() : "") + changeFileHtml(path, code, head, cur, exists);
     wireChangeFile(main, path, code, head, cur, exists);
     wireLinePick(main, path);
-    wireAsk(main, path);
     wireFix(main, path);
+    loadThreads(main, path);
   }
   function splitLines(text) {
     const lines = String(text || "").split("\n");
@@ -2263,36 +2269,159 @@
     });
     return { side: p.side, lo, hi, text: text.join("\n") };
   }
-  function pickContext(main, path) {
-    const x = pickedLines(main);
+  function pickContext(main, path, sel) {
+    const x = sel || pickedLines(main);
     if (!x) return "";
     return `About ${path} lines ${x.lo}${x.hi > x.lo ? "–" + x.hi : ""} (${x.side === "old" ? "before the change" : "after the change"}):\n\`\`\`\n${x.text}\n\`\`\`\n\n`;
+  }
+  /* Picked lines get a comment box right under them, as in a GitHub review: Ask LFG (answer only, and you can
+     reply back and forth) or Fix with LFG (in its own worktree). */
+  function rowFor(main, side, ln) {
+    const n = $(`.ed-diff-n[data-pick="${side}"][data-ln="${ln}"]`, main);
+    return n && n.closest(".ed-diff-row");
   }
   function paintPick(main) {
     const c = changes(), x = pickedLines(main);
     $$(".ed-diff-side.ed-picked", main).forEach(e => e.classList.remove("ed-picked"));
-    let bar = $(".ed-pick-bar", main);
-    if (!x) { if (bar) bar.remove(); return; }
+    $(".ed-cmt.compose", main)?.remove();
+    if (!x) return;
     $$(`.ed-diff-n[data-pick="${x.side}"]`, main).forEach(n => {
       const ln = +n.dataset.ln;
       if (ln >= x.lo && ln <= x.hi) n.parentElement.classList.add("ed-picked");
     });
-    if (!bar) {
-      bar = document.createElement("div");
-      bar.className = "ed-pick-bar";
-      const diff = $(".ed-diff", main);
-      (diff || main).before(bar);
-    }
+    const row = rowFor(main, x.side, x.hi);
+    if (!row) return;
     const n = x.hi - x.lo + 1;
-    bar.innerHTML = `<span><b>${n} line${n === 1 ? "" : "s"}</b> selected · ${x.lo}${n > 1 ? "–" + x.hi : ""}</span><span class="ed-top-grow"></span>` +
-      `<button class="ed-go" data-pick-ask data-tip="Ask LFG about these lines (it only answers)">Ask LFG</button>` +
-      `<button class="ed-go" data-pick-fix data-tip="Have LFG fix something in these lines, in its own worktree">Fix with LFG</button>` +
-      `<button class="ed-icon" data-pick-clear aria-label="Clear selection" data-tip="Clear selection">×</button>`;
-    $("[data-pick-clear]", bar).onclick = () => { c.pick = null; paintPick(main); };
-    const focusBox = sel => { const i = $(sel, main); if (i) { i.scrollIntoView({ block: "nearest", behavior: "smooth" }); i.focus(); } };
-    $("[data-pick-ask]", bar).onclick = () => focusBox(".ed-ask [data-ed-ask-q]");
-    $("[data-pick-fix]", bar).onclick = () => focusBox("[data-ed-fix-q]");
+    const box = document.createElement("div");
+    box.className = "ed-cmt compose";
+    box.innerHTML = `<div class="ed-cmt-h">${n === 1 ? "Line " + x.lo : "Lines " + x.lo + "–" + x.hi}${x.side === "old" ? " (before the change)" : ""}</div>
+      <textarea data-cmt-q rows="3" placeholder="Ask about these lines, or describe what to fix…" spellcheck="true"></textarea>
+      <div class="ed-cmt-a"><span class="ed-cmt-hint">⌘Enter to ask</span><span class="ed-top-grow"></span>
+        <button class="ed-go" data-cmt-cancel>Cancel</button>
+        <button class="ed-go" data-cmt-fix data-tip="Claude changes these lines in its own worktree; you apply or discard the result">Fix with LFG</button>
+        <button class="ed-go primary" data-cmt-ask data-tip="Claude answers only; nothing is changed">Ask LFG</button></div>`;
+    row.after(box);
+    const q = $("[data-cmt-q]", box);
+    q.focus();
+    const path = c.path;
+    $("[data-cmt-cancel]", box).onclick = () => { c.pick = null; paintPick(main); };
+    $("[data-cmt-ask]", box).onclick = () => startThread(main, path, x, q.value.trim(), q);
+    $("[data-cmt-fix]", box).onclick = () => startFix(main, path, q.value.trim(), q);
+    q.onkeydown = e => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); startThread(main, path, x, q.value.trim(), q); }
+      if (e.key === "Escape") { e.preventDefault(); c.pick = null; paintPick(main); }
+    };
   }
+
+  /* ---- conversations under lines (side chats). Each is a read-only Claude session titled
+     "Ask · <path>:L<from>-<to> · <question>", so it comes back under its lines and the Studio groups it. ---- */
+  function threadsFor(path) { const c = changes(); c.threads = c.threads || {}; return (c.threads[path] = c.threads[path] || []); }
+  async function loadThreads(main, path) {
+    const c = changes();
+    c.threadsLoaded = c.threadsLoaded || {};
+    if (!c.threadsLoaded[path]) {
+      c.threadsLoaded[path] = true;
+      let d; try { d = await api("sessions"); } catch (e) { d = null; }
+      const mine = threadsFor(path);
+      for (const x of (d && d.sessions) || []) {
+        const m = /^Ask · (.+?):L(\d+)(?:-(\d+))? · (.*)$/.exec(x.title || "");
+        if (!m || m[1] !== path || mine.some(t => t.id === x.id)) continue;
+        mine.push({ id: x.id, side: "new", lo: +m[2], hi: +(m[3] || m[2]), q: m[4], msgs: [], state: x.state, loaded: false });
+      }
+    }
+    paintThreads(main, path);
+    threadsFor(path).filter(t => !t.loaded).forEach(t => pollThread(main, path, t, true));
+  }
+  function paintThreads(main, path) {
+    $$(".ed-cmt.thread", main).forEach(e => e.remove());
+    for (const t of threadsFor(path)) {
+      const row = rowFor(main, t.side, t.hi) || rowFor(main, "new", t.hi);
+      const el = document.createElement("div");
+      el.className = "ed-cmt thread";
+      el.dataset.thread = t.id || "";
+      const busy = ["working", "starting"].includes(t.state) || !t.id;
+      el.innerHTML = `<div class="ed-cmt-h"><span>${t.lo === t.hi ? "Line " + t.lo : "Lines " + t.lo + "–" + t.hi} · Ask LFG</span><span class="ed-top-grow"></span>
+          ${t.id ? `<a class="ed-cmt-link" href="#sessions/${esc(t.id)}" data-tip="Open this conversation in Studio">Open</a>` : ""}
+          <button class="ed-cmt-del" data-th-del data-tip="Delete this conversation (its session goes to the trash)">Delete</button></div>
+        <div class="ed-cmt-msgs">${t.msgs.map(m => `<div class="ed-msg ${m.me ? "me" : "ai"}"><b>${m.me ? "You" : "LFG"}</b><div class="md">${m.me ? esc(m.text) : md(m.text)}</div></div>`).join("")}
+          ${busy ? '<div class="ed-msg ai"><b>LFG</b><div class="ed-side-note"><span class="lfg-loader"></span> Thinking…</div></div>' : ""}</div>
+        <div class="ed-cmt-reply"><textarea data-th-q rows="1" placeholder="Reply…"${busy ? " disabled" : ""}></textarea>
+          <button class="ed-go" data-th-fix data-tip="Fix what this conversation is about, in its own worktree"${busy ? " disabled" : ""}>Fix with LFG</button>
+          <button class="ed-go primary" data-th-send${busy ? " disabled" : ""}>Reply</button></div>`;
+      if (row) row.after(el); else $(".ed-diff", main)?.prepend(el);
+      const q = $("[data-th-q]", el);
+      const send = () => replyThread(main, path, t, q.value.trim());
+      $("[data-th-send]", el).onclick = send;
+      q.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
+      q.oninput = () => { q.style.height = "auto"; q.style.height = Math.min(160, q.scrollHeight) + "px"; };
+      $("[data-th-fix]", el).onclick = () => startFix(main, path,
+        "Based on this conversation:\n" + t.msgs.map(m => (m.me ? "Q: " : "A: ") + m.text).join("\n").slice(-6000) + "\n\nFix it.", null, t);
+      $("[data-th-del]", el).onclick = () => deleteThread(main, path, t);
+    }
+  }
+  async function startThread(main, path, x, q, input) {
+    if (!q) { input && input.focus(); return; }
+    const c = changes();
+    const t = { id: null, side: x.side, lo: x.lo, hi: x.hi, q, msgs: [{ me: true, text: q }], state: "starting", loaded: true };
+    threadsFor(path).push(t);
+    c.pick = null; paintPick(main); paintThreads(main, path);
+    const r = await save("editor_ask", { repo: repoId(), question: pickContext(main, path, x) + q, shown: q,
+      anchor: `${path}:L${x.lo}${x.hi > x.lo ? "-" + x.hi : ""}`, diff: currentDiff(path), files: [path] });
+    if (!r || r.ok === false || !r.id) {
+      t.state = "ended"; t.msgs.push({ me: false, text: "Couldn't start: " + ((r && r.why) || "unknown error") });
+      return paintThreads(main, path);
+    }
+    t.id = r.id;
+    if (typeof loadNavSessions === "function") loadNavSessions();
+    pollThread(main, path, t);
+  }
+  async function replyThread(main, path, t, text) {
+    if (!text || !t.id) return;
+    t.msgs.push({ me: true, text }); t.state = "working"; paintThreads(main, path);
+    let r = await save("sess_say", { repo: repoId(), id: t.id, text });
+    if (!r || r.ok === false) {  // the session had ended: pick it up again, then say it
+      await save("sess_resume", { repo: repoId(), id: t.id });
+      r = await save("sess_say", { repo: repoId(), id: t.id, text });
+    }
+    if (!r || r.ok === false) { t.state = "ended"; t.msgs.push({ me: false, text: "Couldn't send: " + ((r && r.why) || "unknown error") }); return paintThreads(main, path); }
+    pollThread(main, path, t);
+  }
+  async function pollThread(main, path, t, once) {
+    for (let i = 0; i < (once ? 1 : 300); i++) {
+      if (!once) await new Promise(r => setTimeout(r, 1200));
+      if (!main.isConnected || !threadsFor(path).includes(t)) return;
+      let d; try { d = await api("session", { id: t.id }); } catch (e) { continue; }
+      if (!d || d.available === false) { if (once) return; continue; }
+      const items = (d.items || []).filter(x => x.k === "me" || x.k === "ai");
+      // the first message is LFG's own prompt (with the diff); show the question as you asked it instead
+      t.msgs = [{ me: true, text: t.q }].concat(items.slice(1).map(x => ({ me: x.k === "me", text: x.text })));
+      t.state = d.state; t.loaded = true;
+      paintThreads(main, path);
+      if (!["working", "starting", "needs-you"].includes(d.state)) return;
+    }
+  }
+  async function deleteThread(main, path, t) {
+    if (!confirm("Delete this conversation? Its session moves to LFG's trash.")) return;
+    if (t.id) {
+      const r = await save("sess_delete", { repo: repoId(), ids: [t.id] });
+      if (r && r.ok === false) return alert(r.why || "Couldn't delete it.");
+    }
+    const list = threadsFor(path);
+    list.splice(list.indexOf(t), 1);
+    paintThreads(main, path);
+    if (typeof loadNavSessions === "function") loadNavSessions();
+  }
+  async function startFix(main, path, problem, input, thread) {
+    if (!problem) { input && input.focus(); return; }
+    if (ED.fix && !confirm("A fix is already in progress. Start another one instead?")) return;
+    const r = await save("editor_fix_start", { repo: repoId(), problem: (thread ? "" : pickContext(main, path)) + problem, files: [path] });
+    if (!r || r.ok === false || !r.id) return alert((r && r.why) || "Couldn't start the fix session.");
+    changes().pick = null;
+    ED.fix = { id: r.id, worktree: r.worktree, branch: r.branch, html: '<p class="ed-side-note"><span class="lfg-loader"></span> Starting in a worktree…</p>' };
+    renderChanges();
+    pollFix();
+  }
+
   function wireLinePick(main, path) {
     const c = changes();
     let drag = null;

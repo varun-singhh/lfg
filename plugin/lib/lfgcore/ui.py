@@ -313,7 +313,16 @@ def api(view, q):
     if view in ("sessions", "session"):  # Claude Code sessions run from the dashboard
         from . import claudesess as CS
         root = dash.repo_root(rid)
-        return CS.listing(rid, root) if view == "sessions" else CS.detail(rid, root, _arg(q, "id"))
+        if view == "session":
+            d = CS.detail(rid, root, _arg(q, "id"))
+            if isinstance(d, dict):
+                d.update(_sess_meta().get(str(d.get("id") or ""), {}))
+            return d
+        out = CS.listing(rid, root)
+        meta = _sess_meta()
+        for s in out.get("sessions") or []:
+            s.update(meta.get(str(s.get("id") or ""), {}))
+        return out
     if view == "session_find":  # a pasted session id (or `claude --resume <id>`, or a transcript path) to resume
         from . import claudesess as CS
         return CS.find(_arg(q, "q"), rid, dash.repo_root(rid))
@@ -511,6 +520,8 @@ def save(what, body):
         return S.reset_rule(body.get("name"))
     if what.startswith("pr_"):
         return pr_action(what, body)
+    if what == "session_meta":  # pin a session, or give it your own tags (kept by LFG, not in the transcript)
+        return _sess_meta_set(body)
     if what.startswith("term_"):
         return term_action(what, body)
     if what.startswith("editor_"):
@@ -687,6 +698,41 @@ def conflict_action(what, body):
     raise S.Invalid("unknown action")
 
 
+def _sess_meta_path():
+    return C.lfg_path("state", "session-meta.json")
+
+
+def _sess_meta():
+    m = C.read_json(_sess_meta_path(), {}) or {}
+    return m if isinstance(m, dict) else {}
+
+
+def _sess_meta_set(body):
+    """{id, pinned?, labels?}: your pin and tags for a session, saved in ~/.lfg/state/session-meta.json."""
+    sid = str(body.get("id") or "")
+    if not re.match(r"^[0-9a-f-]{36}$", sid):
+        raise S.Invalid("that isn't a session")
+    meta = _sess_meta()
+    cur = dict(meta.get(sid) or {})
+    if "pinned" in body:
+        cur["pinned"] = bool(body.get("pinned"))
+    if "labels" in body:
+        labels = []
+        for x in body.get("labels") or []:
+            x = re.sub(r"[^\w .:/#+-]", "", str(x)).strip()[:24]
+            if x and x.lower() not in [y.lower() for y in labels]:
+                labels.append(x)
+        cur["labels"] = labels[:8]
+    cur = {k: v for k, v in cur.items() if v}
+    if cur:
+        meta[sid] = cur
+    else:
+        meta.pop(sid, None)
+    C.ensure_dir(os.path.dirname(_sess_meta_path()))
+    C.write_json(_sess_meta_path(), meta)
+    return dict(cur, id=sid, saved=True)
+
+
 def term_action(what, body):
     """The terminal panel: open a shell in the project's folder, type into it, resize it, close it."""
     from . import term as TM
@@ -753,7 +799,8 @@ def editor_action(what, body):
         from . import claudesess as CS
         try:
             if what == "editor_ask":
-                return E.ask(rid, root, body.get("question"), body.get("diff") or "", body.get("files") or [])
+                return E.ask(rid, root, body.get("question"), body.get("diff") or "", body.get("files") or [],
+                             body.get("anchor") or "", body.get("shown") or "")
             return E.fix_start(rid, root, body.get("problem"), body.get("files") or [])
         except (CS.Invalid, ValueError) as e:
             raise S.Invalid(str(e)) from None
