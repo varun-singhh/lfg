@@ -537,6 +537,9 @@ def _repos_with_graphs():
 # ---------------------------------------------------------------- what's new (printed once after an update)
 
 WHATS_NEW = {
+    "1.1.0": ["LFG Desktop now updates itself: when a new version is out, the app offers Update and restart.",
+              "Repo tabs keep their own repo, the menu bar works over full-screen apps, and the memory "
+              "notification comes at 90% of RAM in use."],
     "1.0.0": ["LFG Desktop is here: a native Mac app for the LFG you already have. Open `lfg ui` and click "
               "Install LFG Desktop, or run `lfg desktop install`.",
               "Overview: every repo and branch, with what needs you first. A simpler sidebar you can drag and hide.",

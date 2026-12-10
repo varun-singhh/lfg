@@ -118,7 +118,7 @@
   /* Clicking a native notification focuses the exact page it was about. */
   (async function listenNotifications() {
     const ev = window.__TAURI__ && window.__TAURI__.event;
-    if (!ev || !ev.listen) return;
+    if (!ev || !ev.listen || (window.__LFG_DESKTOP_WORKSPACE__ || {}).repo) return;  // the main window handles them
     try {
       await ev.listen("lfg-notification-click", e => {
         const p = (e && e.payload) || {};
@@ -126,7 +126,7 @@
           const exists = (appState().repos || []).some(r => r.id === p.repo);
           if (exists) {
             appState().repo = p.repo;
-            localStorage.setItem("lfg.repo", p.repo);
+            if (!(window.__LFG_DESKTOP_WORKSPACE__ || {}).repo) localStorage.setItem("lfg.repo", p.repo);
             const sel = $("#repo"); if (sel) sel.value = p.repo;
           }
         }

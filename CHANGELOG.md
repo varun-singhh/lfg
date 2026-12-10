@@ -2,6 +2,16 @@
 
 All notable changes to LFG. The version lives in `plugin/.claude-plugin/plugin.json`.
 
+## 1.1.0 (2026-12-09)
+
+### Added
+- **LFG Desktop updates itself.** When a newer LFG Desktop is released, the app offers **Update and restart**: it downloads the release, checks it, replaces the app in place and reopens it. LFG Desktop 1.0.0 gets this through this LFG update, since the app's pages come from your LFG install.
+- The memory notification now comes when **90% of RAM is in use** (or pressure turns critical), names the app using the most, and stays quiet until use drops below 85%.
+
+### Fixed
+- **Repo tabs showed the wrong repo.** Opening a tab saved its repo as "the last repo" for every window, so the main window could reopen on it. Each tab now keeps its own repo, the main window keeps its own, and native tabs are titled by repo.
+- **The menu-bar item now works over full-screen apps.** LFG comes to the Space you're on, then returns to normal when you leave it, so it can still go full screen itself. The menu also no longer closes under the pointer when its graphs refresh.
+
 ## 1.0.0 (2026-12-08)
 
 **LFG Desktop is here.** A native Mac app for the LFG you already have: repo tabs, a menu-bar view of memory and Claude usage, native notifications and shortcuts. After this update, open the dashboard (`lfg ui`) and click **Install LFG Desktop**, or run `lfg desktop install`. The browser dashboard keeps working as before.

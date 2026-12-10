@@ -73,7 +73,17 @@ function ago(ts) {
 const pct = (a, b) => (b ? Math.round((100 * a) / b) : 0);
 const plural = (k, w) => `${n(k)} ${w}${k === 1 ? "" : "s"}`;
 const words = s => String(s || "").replace(/[-_]+/g, " ").replace(/\.md$/, "");
-const state = { repo: localStorage.getItem("lfg.repo") || "", branch: "", repos: [], cache: {} };
+/* A repo tab (LFG Desktop) is one repo for its whole life; only the main window remembers "the last repo", in
+   storage every window shares, so a tab can never make another window switch repos. */
+const TAB_REPO = (window.__LFG_DESKTOP_WORKSPACE__ || {}).repo || "";
+/* LFG Desktop: each native tab is titled by its repo, so the tab bar always says which repo is in it. */
+function nativeTabTitle() {
+  const w = window.__TAURI__ && window.__TAURI__.window;
+  if (!w || !w.getCurrentWindow) return;
+  try { w.getCurrentWindow().setTitle(repoName(state.repo) || "LFG"); } catch (e) { /* older shell */ }
+}
+function rememberRepo(id) { if (!TAB_REPO) { try { rememberRepo(id); } catch (e) { /* private window */ } } }
+const state = { repo: TAB_REPO || localStorage.getItem("lfg.repo") || "", branch: "", repos: [], cache: {} };
 const branchPref = () => "lfg.branch." + state.repo;
 const desktopToken = () => window.__LFG_DESKTOP_TOKEN__ || "";
 const lfgHeaders = (extra = {}) => Object.assign({ "X-LFG": "1" },
@@ -4019,7 +4029,7 @@ function wireInbox(root) {
     const tabRepo = (window.__LFG_DESKTOP_WORKSPACE__ || {}).repo;
     if (tabRepo && rid && rid !== tabRepo && window.openWorkspaceDialog) return window.openWorkspaceDialog(rid, branch || "");  // that repo's own tab
     if (rid && rid !== state.repo && state.repos.some(r => r.id === rid)) {
-      state.repo = rid; localStorage.setItem("lfg.repo", rid);
+      state.repo = rid; rememberRepo(rid);
       const sel = $("#repo"); if (sel) sel.value = rid;
       state.navSess = []; await loadBranches(); loadNavSessions();
     }
@@ -4045,7 +4055,7 @@ function wireInbox(root) {
 async function inboxGo(x) {
   if (!x.href) { if (x.url) window.open(x.url, "_blank", "noopener,noreferrer"); return; }
   if (x.repo && x.repo !== state.repo && state.repos.some(r => r.id === x.repo)) {
-    state.repo = x.repo; localStorage.setItem("lfg.repo", x.repo);
+    state.repo = x.repo; rememberRepo(x.repo);
     const sel = $("#repo"); if (sel) sel.value = x.repo;
     state.navSess = []; await loadBranches(); loadNavSessions();
   }
@@ -5911,7 +5921,7 @@ const NOTE_ICON = { review: "review", diff: "review", fix: "runs", linear: "todo
 async function openNote(ev) {
   closeBell();
   if (ev.repo && ev.repo !== state.repo && state.repos.some(r => r.id === ev.repo)) {
-    state.repo = ev.repo; localStorage.setItem("lfg.repo", ev.repo);
+    state.repo = ev.repo; rememberRepo(ev.repo);
     const sel = $("#repo"); if (sel) sel.value = ev.repo;
     await loadBranches();
   }
@@ -6041,7 +6051,8 @@ async function init() {
   }
   $("#drawer-close").onclick = closeDrawer;
   const linked = new URLSearchParams(location.search).get("repo");  // opened from a macOS notification
-  if (linked) { state.repo = linked; localStorage.setItem("lfg.repo", linked); history.replaceState(null, "", location.pathname + location.hash); }
+  if (linked && !TAB_REPO) { state.repo = linked; rememberRepo(linked); }
+  if (linked) history.replaceState(null, "", location.pathname + location.hash);
   // A workspace tab is one repo. It keeps that repo (the shared "last repo" must not pull it elsewhere); its
   // branch is picked inside the tab with the branch selector, like anywhere else.
   const wsBoot = window.__LFG_DESKTOP_WORKSPACE__;
@@ -6072,6 +6083,7 @@ async function init() {
   state.repos = r.repos || [];
   if (!state.repos.some(x => x.id === state.repo)) state.repo = state.repos[0] ? state.repos[0].id : "";
   $("#repo").innerHTML = state.repos.map(x => `<option value="${esc(x.id)}" title="${esc(x.root || x.id)}" ${x.id === state.repo ? "selected" : ""}>${esc(x.name || x.id)}</option>`).join("") || "<option>no projects yet</option>";
+  nativeTabTitle();
   if (wsBoot && wsBoot.repo) {
     const sel = $("#repo"), name = repoName(wsBoot.repo);
     sel.disabled = true;
@@ -6079,7 +6091,8 @@ async function init() {
     document.title = `${name} · LFG`;
   }
   $("#repo").onchange = async () => {
-    state.repo = $("#repo").value; localStorage.setItem("lfg.repo", state.repo); state.navSess = []; state.sess = null;
+    state.repo = $("#repo").value; rememberRepo(state.repo); state.navSess = []; state.sess = null;
+    nativeTabTitle();
     await loadBranches();
     termRepoChanged();
     const root = repoHome();

@@ -53,8 +53,21 @@ impl Default for TrayStatus {
     }
 }
 
-pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let menu = build_menu(app, &TrayStatus::default())?;
+/// The menu's live rows, kept so they can be updated in place. Replacing the whole menu every few seconds
+/// would close it under the pointer.
+pub struct TrayRows<R: Runtime> {
+    header: MenuItem<R>,
+    needs: MenuItem<R>,
+    memory: IconMenuItem<R>,
+    usage: IconMenuItem<R>,
+    wake: MenuItem<R>,
+    sleep: MenuItem<R>,
+    last: Mutex<Option<TrayStatus>>,
+}
+
+pub fn setup(app: &AppHandle) -> tauri::Result<()> {
+    let (menu, rows) = build_menu(app, &TrayStatus::default())?;
+    app.manage(rows);
     let icon = Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
     TrayIconBuilder::with_id(TRAY_ID)
         .icon_templated(icon) // monochrome: macOS tints it for light and dark menu bars
@@ -94,26 +107,18 @@ fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
     }
 }
 
-fn build_menu<R: Runtime>(app: &AppHandle<R>, s: &TrayStatus) -> tauri::Result<Menu<R>> {
+struct Labels {
+    header: String,
+    needs: String,
+    memory: String,
+    usage: String,
+    wake: &'static str,
+    mem_img: Image<'static>,
+    usage_img: Image<'static>,
+}
+
+fn labels(s: &TrayStatus) -> Labels {
     let plural = |n: u64, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
-    let header = MenuItem::with_id(
-        app,
-        "status",
-        format!("LFG · {} · {}", plural(s.active, "active session"), plural(s.live, "live")),
-        false,
-        None::<&str>,
-    )?;
-    let needs = MenuItem::with_id(
-        app,
-        "needs",
-        if s.needs_you == 0 {
-            "Nothing needs you".to_string()
-        } else {
-            format!("● {} need{} you", s.needs_you, if s.needs_you == 1 { "s" } else { "" })
-        },
-        true,
-        None::<&str>,
-    )?;
     let level = match s.memory_level.as_str() {
         "critical" => "Critical",
         "warning" => "Warning",
@@ -130,68 +135,95 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, s: &TrayStatus) -> tauri::Result<M
         "warning" => spark::AMBER,
         _ => spark::GREEN,
     };
-    let mem_img = Image::new_owned(spark::draw(&s.memory_series, Some(1.0), mem_color), spark::W, spark::H);
-    let mem_text = if s.memory_total_gb > 0.0 {
-        format!("Memory  {:.1} of {:.0} GB · {level}{trend}", s.memory_used_gb, s.memory_total_gb)
-    } else {
-        format!("Memory  {level}{trend}")
-    };
-    let memory = IconMenuItem::with_id(app, "memory", mem_text, true, Some(mem_img), None::<&str>)?;
-    let usage_text = if s.usage_series.is_empty() {
-        "Claude usage  adding up…".to_string()
-    } else {
-        format!("Claude usage  ${:.2} today · ${:.0} this week", s.usage_today, s.usage_week)
-    };
-    let usage_img = Image::new_owned(spark::draw(&s.usage_series, None, spark::BLUE), spark::W, spark::H);
-    let usage_row = IconMenuItem::with_id(app, "usage", usage_text, true, Some(usage_img), None::<&str>)?;
+    Labels {
+        header: format!("LFG · {} · {}", plural(s.active, "active session"), plural(s.live, "live")),
+        needs: if s.needs_you == 0 {
+            "Nothing needs you".to_string()
+        } else {
+            format!("● {} need{} you", s.needs_you, if s.needs_you == 1 { "s" } else { "" })
+        },
+        memory: if s.memory_total_gb > 0.0 {
+            format!("Memory  {:.1} of {:.0} GB · {level}{trend}", s.memory_used_gb, s.memory_total_gb)
+        } else {
+            format!("Memory  {level}{trend}")
+        },
+        usage: if s.usage_series.is_empty() {
+            "Claude usage  adding up…".to_string()
+        } else {
+            format!("Claude usage  ${:.2} today · ${:.0} this week", s.usage_today, s.usage_week)
+        },
+        wake: if s.awake { "Keeping Mac Awake ✓" } else { "Keep Mac Awake for 1 Hour" },
+        mem_img: Image::new_owned(spark::draw(&s.memory_series, Some(1.0), mem_color), spark::W, spark::H),
+        usage_img: Image::new_owned(spark::draw(&s.usage_series, None, spark::BLUE), spark::W, spark::H),
+    }
+}
+
+fn build_menu(app: &AppHandle, s: &TrayStatus) -> tauri::Result<(Menu<tauri::Wry>, TrayRows<tauri::Wry>)> {
+    let l = labels(s);
+    let header = MenuItem::with_id(app, "status", &l.header, false, None::<&str>)?;
+    let needs = MenuItem::with_id(app, "needs", &l.needs, true, None::<&str>)?;
+    let memory = IconMenuItem::with_id(app, "memory", &l.memory, true, Some(l.mem_img), None::<&str>)?;
+    let usage = IconMenuItem::with_id(app, "usage", &l.usage, true, Some(l.usage_img), None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open LFG", true, None::<&str>)?;
     let overview = MenuItem::with_id(app, "overview", "Overview", true, None::<&str>)?;
     let quick = MenuItem::with_id(app, "quick", "Quick Ask   ⌘⇧Space", true, None::<&str>)?;
     let new_ws = MenuItem::with_id(app, "new-workspace", "Open Repo in New Tab…", true, None::<&str>)?;
-    let wake = MenuItem::with_id(
-        app,
-        "wake",
-        if s.awake { "Keeping Mac Awake ✓" } else { "Keep Mac Awake for 1 Hour" },
-        !s.awake,
-        None::<&str>,
-    )?;
+    let wake = MenuItem::with_id(app, "wake", l.wake, !s.awake, None::<&str>)?;
     let sleep = MenuItem::with_id(app, "sleep", "Allow Sleep Now", s.awake, None::<&str>)?;
     let activity = MenuItem::with_id(app, "activity", "Open Activity Monitor", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit LFG", true, None::<&str>)?;
     let sep = || PredefinedMenuItem::separator(app);
-    Menu::with_items(
+    let menu = Menu::with_items(
         app,
         &[
-            &header, &needs, &sep()?, &memory, &usage_row, &sep()?,
+            &header, &needs, &sep()?, &memory, &usage, &sep()?,
             &open, &overview, &quick, &new_ws, &sep()?,
             &wake, &sleep, &activity, &sep()?,
             &quit,
         ],
-    )
+    )?;
+    let rows = TrayRows { header, needs, memory, usage, wake, sleep, last: Mutex::new(None) };
+    Ok((menu, rows))
 }
 
-/// Update the menu, tooltip and the small count beside the icon. Called only when something changed.
-pub fn refresh<R: Runtime>(app: &AppHandle<R>, s: &TrayStatus) {
-    let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
-    let tooltip = format!(
-        "LFG · {} active · {} need{} you · memory {}",
-        s.active,
-        s.needs_you,
-        if s.needs_you == 1 { "s" } else { "" },
-        s.memory_level
-    );
-    let _ = tray.set_tooltip(Some(&tooltip));
-    // A quick glance without opening the menu: how many things wait on you, or a memory warning.
-    let title = if s.needs_you > 0 {
-        Some(format!("{}", s.needs_you))
-    } else if s.memory_level == "critical" {
-        Some("!".to_string())
-    } else {
-        None
-    };
-    let _ = tray.set_title(title.as_deref());
-    if let Ok(menu) = build_menu(app, s) {
-        let _ = tray.set_menu(Some(menu));
+/// Update the rows, tooltip and the small count beside the icon, in place. Called only when something changed.
+pub fn refresh(app: &AppHandle, s: &TrayStatus) {
+    let Some(rows) = app.try_state::<TrayRows<tauri::Wry>>() else { return };
+    {
+        let mut last = rows.last.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_ref() == Some(s) {
+            return;
+        }
+        *last = Some(s.clone());
+    }
+    let l = labels(s);
+    let _ = rows.header.set_text(&l.header);
+    let _ = rows.needs.set_text(&l.needs);
+    let _ = rows.memory.set_text(&l.memory);
+    let _ = rows.memory.set_icon(Some(l.mem_img));
+    let _ = rows.usage.set_text(&l.usage);
+    let _ = rows.usage.set_icon(Some(l.usage_img));
+    let _ = rows.wake.set_text(l.wake);
+    let _ = rows.wake.set_enabled(!s.awake);
+    let _ = rows.sleep.set_enabled(s.awake);
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let tooltip = format!(
+            "LFG · {} active · {} need{} you · memory {}",
+            s.active,
+            s.needs_you,
+            if s.needs_you == 1 { "s" } else { "" },
+            s.memory_level
+        );
+        let _ = tray.set_tooltip(Some(&tooltip));
+        // A quick glance without opening the menu: how many things wait on you, or a memory warning.
+        let title = if s.needs_you > 0 {
+            Some(format!("{}", s.needs_you))
+        } else if s.memory_level == "critical" {
+            Some("!".to_string())
+        } else {
+            None
+        };
+        let _ = tray.set_title(title.as_deref());
     }
 }
 
@@ -202,8 +234,12 @@ fn open_page<R: Runtime>(app: &AppHandle<R>, page: &str) {
     }
 }
 
+/// Bring LFG in front of whatever you're looking at, including another app's full-screen Space. A normal
+/// window lives on its own desktop Space and macOS won't draw it over a full-screen app, so for this one showing
+/// it may join the current Space; it goes back to normal (and can be made full screen itself) once you leave it.
 pub fn show_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(w) = app.get_webview_window("main") {
+        crate::spaces::join_current_space(&w);
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();

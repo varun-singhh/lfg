@@ -2,6 +2,7 @@ mod dialogs;
 mod engine;
 mod notifications;
 mod spark;
+mod spaces;
 mod tray;
 mod workspaces;
 
@@ -78,6 +79,12 @@ fn main() {
         }
         RunEvent::WindowEvent { label, event, .. } => {
             if label == "main" {
+                if let WindowEvent::Focused(false) = event {
+                    // left LFG: the window goes back to its own Space and can be made full screen again
+                    if let Some(w) = app.get_webview_window("main") {
+                        spaces::leave_current_space(&w);
+                    }
+                }
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     if !QUITTING.load(Ordering::SeqCst) && CLOSE_TO_TRAY.load(Ordering::SeqCst) {
                         api.prevent_close();
