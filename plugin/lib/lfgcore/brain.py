@@ -103,6 +103,7 @@ def _normalize(item):
         "evidence": [_evidence(e) for e in (item.get("evidence") or []) if isinstance(e, dict)][:50],
         "author": _one_line(item.get("author") or item.get("createdBy") or "local", 120),
         "source": _one_line(item.get("source"), 300),
+        "imported_from": _one_line(item.get("imported_from"), 120),  # who exported it, for items from a bundle
         "created_at": _one_line(item.get("created_at") or item.get("createdAt") or _now(), 60),
         "updated_at": _one_line(item.get("updated_at") or item.get("updatedAt") or _now(), 60),
         "last_verified_at": _one_line(item.get("last_verified_at"), 60),
@@ -221,7 +222,7 @@ def rebuild(rid):
     # Keep explicitly saved proposals (including personal and shareable) across rebuilds.
     by_id = {i["id"]: i for i in items}
     for p in _proposals():
-        if isinstance(p, dict) and p.get("id") and p.get("repo") in ("", rid):
+        if isinstance(p, dict) and p.get("id") and (not rid or p.get("repo") in ("", rid)):  # no repo: all of them
             by_id[p["id"]] = _normalize(p)
     out = list(by_id.values())
     out.sort(key=lambda x: x.get("updated_at") or x.get("created_at") or "", reverse=True)
@@ -231,7 +232,7 @@ def rebuild(rid):
 
 def items(rid=None, scope=None, status=None, typ=None, query=None, include_personal=True):
     data = _read_index()
-    if not data["items"] or (rid and data.get("repo") not in ("", rid)):
+    if not data["items"] or data.get("repo", "") != (rid or ""):
         data = rebuild(rid or "")
     out = data["items"]
     if rid:

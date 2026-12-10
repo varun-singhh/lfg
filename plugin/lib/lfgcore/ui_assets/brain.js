@@ -34,6 +34,18 @@
     </div>`;
   }
 
+  /* Your own knowledge first, then one section per person a bundle came from ("varun@Varuns-MacBook"). With
+     nothing imported the list stays flat. */
+  function listHtml(items) {
+    const from = new Map();
+    items.forEach(i => { const k = i.imported_from || ""; if (!from.has(k)) from.set(k, []); from.get(k).push(i); });
+    if (from.size === 1 && from.has("")) return items.map(itemRow).join("");
+    const keys = [...from.keys()].sort((a, b) => (a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)));
+    return keys.map(k => `<section class="brain-group">
+      <h3 class="brain-group-h">${k ? `From <b>${esc(k)}</b>` : "Yours"}<span class="muted"> · ${from.get(k).length}</span></h3>
+      ${from.get(k).map(itemRow).join("")}</section>`).join("");
+  }
+
   function itemRow(i) {
     const evidence = (i.evidence || []).map(e => `<span class="tag">${esc(e.type || "evidence")}: ${esc(e.ref || "")}</span>`).join(" ");
     return `<div class="brain-item" data-brain-id="${esc(i.id)}">
@@ -100,7 +112,7 @@
           <input type="file" id="br-dir" webkitdirectory hidden>
           <span class="muted small">Manual only. Personal knowledge never leaves the Mac.</span>
         </div>
-        <div id="br-list">${items.length ? items.map(itemRow).join("") : empty("No knowledge yet", "Add a decision or let LFG learn from your reviews and runs.")}</div>
+        <div id="br-list">${items.length ? listHtml(items) : empty("No knowledge yet", "Add a decision or let LFG learn from your reviews and runs.")}</div>
       </div>`;
   }
 
@@ -113,13 +125,13 @@
 
   window.wireBrain = function (root) {
     const reload = async () => { const d = await api("desktop_brain");
-      const list = $("#br-list", root); if (list) list.innerHTML = (d.items || []).length ? d.items.map(itemRow).join("") : empty("No knowledge yet", "Add a decision or let LFG learn from your reviews and runs."); };
+      const list = $("#br-list", root); if (list) list.innerHTML = (d.items || []).length ? listHtml(d.items) : empty("No knowledge yet", "Add a decision or let LFG learn from your reviews and runs."); };
     const filter = async () => {
       const q = $("#br-q", root).value.trim();
       const scope = $("#br-scope-filter", root).value;
       const status = $("#br-status-filter", root).value;
       const d = await api("desktop_brain", { q, scope, status });
-      $("#br-list", root).innerHTML = (d.items || []).length ? d.items.map(itemRow).join("") : empty("Nothing matches", "Try another search or filter.");
+      $("#br-list", root).innerHTML = (d.items || []).length ? listHtml(d.items) : empty("Nothing matches", "Try another search or filter.");
     };
     ["#br-q", "#br-scope-filter", "#br-status-filter"].forEach(s => { const el = $(s, root); if (el) el.oninput = filter; });
     $("#br-refresh", root)?.addEventListener("click", async () => { await api("desktop_brain", { refresh: 1 }); await reload(); toast("Index rebuilt"); });
