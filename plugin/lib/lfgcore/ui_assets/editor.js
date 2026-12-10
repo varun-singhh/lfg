@@ -172,8 +172,6 @@
         <div class="ed-activity" role="tablist" aria-label="Sidebar panes">
           <button class="ed-act" data-ed-pane="explorer" role="tab" title="Explorer (${MOD}${/Mac/.test(navigator.platform) ? "⇧" : "Shift+"}E)" aria-label="Explorer">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h6l2 2h8v12H4z"/><path d="M4 9h16"/></svg><span>Files</span></button>
-          <button class="ed-act" data-ed-pane="search" role="tab" title="Search (${MOD}⇧F)" aria-label="Search">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg><span>Search</span></button>
         </div>
         <div class="ed-side-body">
           <section class="ed-pane" data-ed-pane-body="explorer" aria-label="Explorer">
@@ -182,7 +180,7 @@
               <button class="ed-icon" data-ed-mkdir data-tip="New folder" title="New folder" aria-label="New folder">▤</button>
               <button class="ed-icon" data-ed-refresh data-tip="Refresh the file list" title="Refresh file list" aria-label="Refresh file list">↻</button>
             </span></div>
-            <div class="ed-filter"><input type="search" data-ed-filter placeholder="Filter files" autocomplete="off" spellcheck="false" aria-label="Filter files"></div>
+            <div class="ed-filter"><input type="search" data-ed-filter placeholder="Search files by name" autocomplete="off" spellcheck="false" aria-label="Filter files"></div>
             <div class="ed-tree" role="tree" aria-label="Files"></div>
           </section>
           <section class="ed-pane" data-ed-pane-body="search" aria-label="Search" hidden>
@@ -366,7 +364,7 @@
       const path = base ? base + "/" + name : name;
       const collapsed = R().collapsed.has(path);
       const dot = badges.dirs.has(path) ? '<span class="ed-dot" title="Contains changes"></span>' : "";
-      out.push(`<div class="ed-row ed-dir${collapsed ? " closed" : ""}" data-ed-dir="${esc(path)}" role="treeitem" aria-expanded="${!collapsed}" style="padding-left:${6 + depth * 12}px" title="${esc(path)}">` +
+      out.push(`<div class="ed-row ed-dir${collapsed ? " closed" : ""}${ED.selDir === path ? " sel" : ""}" data-ed-dir="${esc(path)}" role="treeitem" aria-expanded="${!collapsed}" style="padding-left:${6 + depth * 12}px" title="${esc(path)}">` +
         `<span class="ed-chev">▾</span><span class="ed-folder" aria-hidden="true"></span><span class="ed-name">${esc(name)}</span>${dot}</div>`);
       if (!collapsed) treeRows(node.dirs[name], path, depth + 1, out, badges);
     }
@@ -442,13 +440,15 @@
     const dir = e.target.closest("[data-ed-dir]");
     if (dir) {
       const p = dir.dataset.edDir;
+      ED.selDir = p;  // ⌘F searches this folder by default
+      $$(".ed-dir.sel", ED.root || document).forEach(x => x.classList.remove("sel"));
       const set = R().collapsed;
       if (set.has(p)) set.delete(p); else set.add(p);
       renderTree();
       return;
     }
     const f = e.target.closest("[data-ed-file]");
-    if (f) openFile(f.dataset.edFile, { preview: true });
+    if (f) { ED.selDir = ""; openFile(f.dataset.edFile, { preview: true }); }
   }
   function onTreeDblClick(e) {
     const f = e.target.closest("[data-ed-file]");
@@ -691,13 +691,31 @@
       .finally(() => { ED.navBusy = false; });
     return true;
   }
+  /* Where the cursor has been, like VS Code: moving 6+ lines in a file, or to another file, adds a stop to the
+     history; small moves just update the current stop. ⌘[ / ⌘] walk these stops, across files. */
+  const NAV_GAP = 6;
+  function navCursor() {
+    if (ED.navBusy) return;
+    const here = navHere();
+    if (!here) return;
+    const nav = ED.nav, cur = nav.stack[nav.idx];
+    // a file just opened (and not jumped to a line) is a stop only until you first move in it
+    if (cur && cur.path === here.path && (cur.fresh || Math.abs(cur.line - here.line) < NAV_GAP)) {
+      cur.line = here.line; cur.col = here.col; cur.fresh = false; return;
+    }
+    navRecord(here.path, here.line, here.col);
+  }
+  let navT = null;
+  function navCursorSoon() { clearTimeout(navT); navT = setTimeout(navCursor, 350); }
   function navBack() {
     const nav = ED.nav;
+    clearTimeout(navT); navCursor();  // the place you're leaving is the one ⌘] comes back to
     if (nav.idx > 0) { nav.idx--; return navGo(nav.stack[nav.idx]); }
     return false;
   }
   function navForward() {
     const nav = ED.nav;
+    clearTimeout(navT); navCursor();
     if (nav.idx >= 0 && nav.idx < nav.stack.length - 1) { nav.idx++; return navGo(nav.stack[nav.idx]); }
     return false;
   }
@@ -710,6 +728,7 @@
     return !!(t && ED.ta && ED.ta.dataset.path === t.path);
   }
   async function openFile(path, opts = {}) {
+    if (!opts.noNav) { clearTimeout(navT); navCursor(); }  // remember where you were before jumping away
     const r = R();
     let tab = r.tabs.find(t => t.path === path);
     if (!tab) {
@@ -735,7 +754,11 @@
     renderActive();
     renderTree();
     if (opts.line) jumpTo(opts.line, opts.col || 1);
-    if (!opts.noNav) navRecord(path, opts.line || 1, opts.col || 1);
+    if (!opts.noNav) {
+      navRecord(path, opts.line || 1, opts.col || 1);
+      const top = ED.nav.stack[ED.nav.idx];
+      if (top && top.path === path && !opts.line) top.fresh = true;
+    }
     loadProblems(tab, 250);
     loadGit(tab);
   }
@@ -823,6 +846,8 @@
     ta.addEventListener("keyup", updateStatus);
     ta.addEventListener("click", updateStatus);
     ta.addEventListener("click", onEditorClick);
+    ta.addEventListener("click", navCursorSoon);
+    ta.addEventListener("keyup", e => { if (/^(Arrow|Page|Home|End|Enter)/.test(e.key) || e.key.length === 1) navCursorSoon(); });
     ta.addEventListener("focus", updateStatus);
     ta.addEventListener("blur", rememberCursor);
     ta.addEventListener("mousemove", onEditorHover);
@@ -1523,6 +1548,196 @@
     applyText(next, `Replaced ${count} match${count === 1 ? "" : "es"} in this file`);
   }
 
+  /* ------------------------------------------------------------------ ⌘F: one find panel, like ⌘K
+     Scope at the top: File (the open file), Folder (the folder picked in the Explorer, else the open file's) or
+     Project. It starts on File when a file is open, on Folder when a folder is picked, otherwise Project.
+     Results update as you type, matches marked, grouped by file for Folder and Project. Replace is one click
+     away (⌘⌥F opens it straight away); replacing across files asks first. */
+  const FP = { open: false, scope: "file", q: "", repl: "", replace: false, case: false, word: false, regex: false,
+               hits: [], cur: 0, seq: 0, msg: "" };
+  function fpFolder() {
+    if (ED.selDir) return ED.selDir;
+    const t = activeTab();
+    return t && t.path.includes("/") ? t.path.slice(0, t.path.lastIndexOf("/")) : "";
+  }
+  function openPalette(o) {
+    const t = activeTab();
+    FP.scope = o.scope || (ED.selDir ? "folder" : t ? "file" : "project");
+    if (FP.scope === "file" && !t) FP.scope = "project";
+    FP.replace = !!o.replace || FP.replace;
+    const sel = ED.ta && t ? ED.ta.value.slice(ED.ta.selectionStart, ED.ta.selectionEnd) : "";
+    if (sel && !sel.includes("\n") && sel.length < 200) FP.q = sel;
+    FP.open = true; FP.cur = 0;
+    if (ED.find.open) closeFind();
+    drawPalette();
+    fpRun();
+    const q = $(".ed-fp [data-fp-q]"); if (q) { q.focus(); q.select(); }
+  }
+  function closePalette(keepMarks) {
+    FP.open = false;
+    $(".ed-fp-wrap")?.remove();
+    if (!keepMarks) { ED.find.open = false; updateFindMarks(); }
+  }
+  function drawPalette() {
+    let wrap = $(".ed-fp-wrap");
+    if (!wrap) {
+      wrap = document.createElement("div");
+      wrap.className = "ed-fp-wrap";
+      wrap.addEventListener("mousedown", e => { if (e.target === wrap) closePalette(); });
+      document.body.appendChild(wrap);
+    }
+    const t = activeTab(), folder = fpFolder();
+    const scopes = [["file", "File", t ? t.path.split("/").pop() : "no file open", !t],
+                    ["folder", "Folder", folder || "project root", false],
+                    ["project", "Project", "every file", false]];
+    const tog = (k, label, tip) => `<button class="ed-tog${FP[k] ? " on" : ""}" data-fp-opt="${k}" aria-pressed="${FP[k]}" data-tip="${tip}">${label}</button>`;
+    wrap.innerHTML = `<div class="ed-fp" role="dialog" aria-label="Find">
+      <div class="ed-fp-scope" role="tablist">${scopes.map(([k, n, d, off]) =>
+        `<button role="tab" class="${FP.scope === k ? "on" : ""}" data-fp-scope="${k}"${off ? " disabled" : ""} aria-selected="${FP.scope === k}"><b>${n}</b><span>${esc(d)}</span></button>`).join("")}</div>
+      <div class="ed-fp-row"><button class="ed-fp-rt${FP.replace ? " on" : ""}" data-fp-rt aria-label="Toggle replace" data-tip="Replace (⌘⌥F)">›</button>
+        <input data-fp-q placeholder="Find${FP.scope === "file" ? " in this file" : FP.scope === "folder" ? " in " + esc(folder || "the project") : " in the project"}" value="${esc(FP.q)}" spellcheck="false" autocomplete="off">
+        ${tog("case", "Aa", "Match case")}${tog("word", "ab", "Whole word")}${tog("regex", ".*", "Regular expression")}</div>
+      ${FP.replace ? `<div class="ed-fp-row ed-fp-rrow"><span class="ed-fp-pad"></span><input data-fp-r placeholder="Replace with" value="${esc(FP.repl)}" spellcheck="false" autocomplete="off">
+        ${FP.scope === "file" ? `<button class="ed-go" data-fp-one data-tip="Replace this match (Enter in this box)">Replace</button>` : ""}
+        <button class="ed-go" data-fp-all data-tip="${FP.scope === "file" ? "Replace every match in this file" : "Replace every match in these files (asks first)"}">Replace all</button></div>` : ""}
+      <div class="ed-fp-msg">${FP.msg}</div>
+      <div class="ed-fp-list" role="listbox"></div>
+      <div class="ed-fp-foot"><span>↑↓ move</span><span>Enter open</span><span>Tab scope</span><span>Esc close</span></div></div>`;
+    const q = $("[data-fp-q]", wrap);
+    let tm = null;
+    q.oninput = () => { FP.q = q.value; FP.cur = 0; clearTimeout(tm); tm = setTimeout(fpRun, FP.scope === "file" ? 0 : 160); };
+    q.onkeydown = fpKeys;
+    const r = $("[data-fp-r]", wrap);
+    if (r) { r.oninput = () => { FP.repl = r.value; }; r.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); FP.scope === "file" ? fpReplaceOne() : fpReplaceAll(); } else fpKeys(e); }; }
+    $$("[data-fp-scope]", wrap).forEach(b => b.onclick = () => { FP.scope = b.dataset.fpScope; FP.cur = 0; drawPalette(); fpRun(); $("[data-fp-q]").focus(); });
+    $$("[data-fp-opt]", wrap).forEach(b => b.onclick = () => { FP[b.dataset.fpOpt] = !FP[b.dataset.fpOpt]; drawPalette(); fpRun(); $("[data-fp-q]").focus(); });
+    $("[data-fp-rt]", wrap).onclick = () => { FP.replace = !FP.replace; drawPalette(); fpList(); (FP.replace ? $("[data-fp-r]") : $("[data-fp-q]")).focus(); };
+    const one = $("[data-fp-one]", wrap); if (one) one.onclick = fpReplaceOne;
+    const all = $("[data-fp-all]", wrap); if (all) all.onclick = fpReplaceAll;
+    fpList();
+  }
+  function fpKeys(e) {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePalette(); return; }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const n = FP.hits.length; if (!n) return;
+      FP.cur = (FP.cur + (e.key === "ArrowDown" ? 1 : -1) + n) % n; fpList(true);
+      if (FP.scope === "file") fpJump(FP.cur, false);
+      return;
+    }
+    if (e.key === "Enter" && e.target.matches("[data-fp-q]")) { e.preventDefault(); fpJump(FP.cur, !e.shiftKey); return; }
+    if (e.key === "Tab" && !e.shiftKey && e.target.matches("[data-fp-q]")) {
+      e.preventDefault();
+      const order = ["file", "folder", "project"].filter(k => k !== "file" || activeTab());
+      FP.scope = order[(order.indexOf(FP.scope) + 1) % order.length]; FP.cur = 0; drawPalette(); fpRun(); $("[data-fp-q]").focus();
+    }
+  }
+  async function fpRun() {
+    const seq = ++FP.seq;
+    const f = ED.find;
+    if (FP.scope === "file") {
+      Object.assign(f, { q: FP.q, case: FP.case, word: FP.word, regex: FP.regex, replaceText: FP.repl, open: !!FP.q, error: "" });
+      try { refreshFind(true); } catch (e) { f.ranges = []; }
+      const text = ED.ta ? ED.ta.value : "";
+      FP.hits = f.ranges.slice(0, 500).map(r => {
+        const ls = text.lastIndexOf("\n", r.start - 1) + 1, le = text.indexOf("\n", r.start);
+        return { line: text.slice(0, r.start).split("\n").length, text: text.slice(ls, le < 0 ? undefined : le),
+                 pos: r.start - ls, len: r.end - r.start };
+      });
+      FP.msg = !FP.q ? "" : f.error ? '<span class="bad">That regular expression isn\'t valid</span>'
+        : `${f.ranges.length}${f.capped ? "+" : ""} match${f.ranges.length === 1 ? "" : "es"} in this file`;
+      if (FP.cur >= FP.hits.length) FP.cur = 0;
+      return fpList();
+    }
+    f.open = false; updateFindMarks();
+    if (!FP.q) { FP.hits = []; FP.msg = ""; return fpList(); }
+    FP.msg = '<span class="lfg-loader"></span> Searching…'; fpList();
+    const folder = FP.scope === "folder" ? fpFolder() : "";
+    let res;
+    try {
+      res = await api("editor_search", { q: FP.q, regex: FP.regex ? "1" : "", case: FP.case ? "1" : "", word: FP.word ? "1" : "",
+                                         include: folder ? folder + "/" : "", exclude: "" });
+    } catch (e) { res = { available: false, why: e.message }; }
+    if (seq !== FP.seq || !FP.open) return;  // a newer keystroke won
+    if (!res || res.available === false) { FP.hits = []; FP.msg = `<span class="bad">${esc((res && res.why) || "Search failed")}</span>`; return fpList(); }
+    const seen = new Map();
+    for (const m of (res.matches || res.results || [])) {  // one row per line; every match on it is marked
+      const k = m.path + ":" + m.line;
+      if (seen.has(k)) seen.get(k).n++; else seen.set(k, Object.assign({ n: 1 }, m));
+    }
+    FP.hits = [...seen.values()];
+    FP.total = (res.matches || res.results || []).length;
+    const files = new Set(FP.hits.map(h => h.path)).size;
+    FP.msg = `${FP.total}${res.truncated ? "+" : ""} match${FP.total === 1 ? "" : "es"} in ${files} file${files === 1 ? "" : "s"}`;
+    if (FP.cur >= FP.hits.length) FP.cur = 0;
+    fpList();
+  }
+  function fpList(scroll) {
+    const wrap = $(".ed-fp-wrap"); if (!wrap) return;
+    $(".ed-fp-msg", wrap).innerHTML = FP.msg;
+    const list = $(".ed-fp-list", wrap);
+    let html = "", last = null;
+    FP.hits.forEach((h, i) => {
+      if (FP.scope !== "file" && h.path !== last) {
+        last = h.path;
+        const n = FP.hits.filter(x => x.path === h.path).reduce((a, x) => a + (x.n || 1), 0);
+        html += `<div class="ed-fp-file">${fileIcon(h.path)}<b>${esc(h.path.split("/").pop())}</b><span>${esc(h.path.includes("/") ? h.path.slice(0, h.path.lastIndexOf("/")) : "")}</span><i>${n}</i></div>`;
+      }
+      html += `<div class="ed-fp-hit${i === FP.cur ? " on" : ""}" role="option" data-i="${i}"><span class="ed-fp-ln">${h.line}</span><span class="ed-fp-tx">${FP.scope === "file" ? highlightHit(h.text || "", h) : markAll(h.text || "")}</span></div>`;
+    });
+    list.innerHTML = html || (FP.q ? "" : `<p class="ed-fp-empty">Type to search ${FP.scope === "file" ? "this file" : FP.scope === "folder" ? "the folder" : "the whole project"}.</p>`);
+    $$(".ed-fp-hit", list).forEach(el => el.onclick = () => fpJump(+el.dataset.i, true));
+    if (scroll) $(".ed-fp-hit.on", list)?.scrollIntoView({ block: "nearest" });
+  }
+  function markAll(text) {
+    let re;
+    try { re = findRe(FP.q, FP); } catch (e) { return esc(text); }
+    let out = "", last = 0, m, guard = 0;
+    while ((m = re.exec(text)) && guard++ < 200) {
+      if (!m[0]) { re.lastIndex++; continue; }
+      out += esc(text.slice(last, m.index)) + "<mark>" + esc(m[0]) + "</mark>";
+      last = m.index + m[0].length;
+    }
+    return out + esc(text.slice(last));
+  }
+  function fpJump(i, close) {
+    const h = FP.hits[i]; if (!h) return;
+    FP.cur = i;
+    if (FP.scope === "file") {
+      const f = ED.find; f.cur = i;
+      const r = f.ranges[i];
+      if (r && ED.ta) {
+        ED.ta.setSelectionRange(r.start, r.end);
+        ED.ta.scrollTop = Math.max(0, (h.line - 1) * ED.lineH - ED.ta.clientHeight / 2);
+        syncScroll(); updateFindMarks(); updateStatus();
+      }
+      if (close) { closePalette(true); ED.ta && ED.ta.focus(); } else fpList(true);
+      return;
+    }
+    if (close) closePalette();
+    openFile(h.path, { preview: false, line: h.line, col: h.col || 1 });
+  }
+  function fpReplaceOne() {
+    if (FP.scope !== "file" || !FP.hits.length) return;
+    ED.find.cur = FP.cur; ED.find.replaceText = FP.repl;
+    replaceOne(); fpRun();
+  }
+  async function fpReplaceAll() {
+    if (!FP.q) return;
+    if (FP.scope === "file") { ED.find.replaceText = FP.repl; replaceAllInFile(); return fpRun(); }
+    const paths = [...new Set(FP.hits.map(h => h.path))];
+    if (!paths.length) return toast("No matches to replace");
+    if (!confirm(`Replace ${FP.hits.length} match${FP.hits.length === 1 ? "" : "es"} in ${paths.length} file${paths.length === 1 ? "" : "s"} with "${FP.repl}"?\n\nThis edits the files on disk. Open files are reloaded.`)) return;
+    const folder = FP.scope === "folder" ? fpFolder() : "";
+    const r = await save("editor_replace", { repo: repoId(), q: FP.q, replacement: FP.repl, regex: FP.regex, case: FP.case,
+                                             word: FP.word, include: folder ? folder + "/" : "", exclude: "", paths });
+    if (!r || r.ok === false) return alert((r && r.why) || "Replace failed.");
+    await reloadTabs(Object.keys(r.counts || {}));
+    toast(`Replaced ${r.total} match${r.total === 1 ? "" : "es"} in ${r.files} file${r.files === 1 ? "" : "s"}`);
+    fpRun();
+  }
+  window.lfgEditorFind = openPalette;
+
   /* ------------------------------------------------------------------ search across the repo */
   function searchOpts() {
     const page = $(".ed-page", ED.root || document);
@@ -1770,9 +1985,9 @@
   function editorCommands() {
     return [
       ["Save file", MOD + "S", () => saveActive()],
-      ["Find in file", MOD + "F", () => openFind(false)],
-      ["Replace in file", MOD + ALT + "F", () => openFind(true)],
-      ["Search across project", MOD + "⇧F", () => setPane("search", true)],
+      ["Find (file, folder or project)", MOD + "F", () => openPalette({})],
+      ["Find and replace", MOD + ALT + "F", () => openPalette({ replace: true })],
+      ["Search across the project", MOD + "⇧F", () => openPalette({ scope: "project" })],
       ["Explorer", MOD + "⇧E", () => setPane("explorer", true)],
       ["New file", "", () => newFile()],
       ["New folder", "", () => newFolder()],
@@ -2285,15 +2500,11 @@
     const mod = e.metaKey || e.ctrlKey;
     const key = e.key.toLowerCase();
     if (mod && key === "s" && !e.altKey && !e.shiftKey) { e.preventDefault(); saveActive(); return; }
-    if (mod && key === "f" && e.shiftKey && !e.altKey) { e.preventDefault(); setPane("search", true); return; }
+    if (mod && key === "f" && e.shiftKey && !e.altKey) { e.preventDefault(); openPalette({ scope: "project" }); return; }
     if (mod && e.shiftKey && key === "e" && !e.altKey) { e.preventDefault(); setPane("explorer", true); return; }
-    if (mod && key === "f" && !e.shiftKey && !e.altKey) {
-      if (!activeTab()) return;  // no file open: leave the browser's own find alone
-      e.preventDefault(); openFind(false); return;
-    }
+    if (mod && key === "f" && !e.shiftKey && !e.altKey) { e.preventDefault(); openPalette({}); return; }
     if ((mod && e.altKey && key === "f") || (e.ctrlKey && !e.metaKey && key === "h")) {
-      if (!activeTab()) return;
-      e.preventDefault(); openFind(true); return;
+      e.preventDefault(); openPalette({ replace: true }); return;
     }
     if (e.key === "Escape" && ED.find.open) { e.preventDefault(); closeFind(); }
     if (e.key === "Escape") { closeMenus(); tipOver = false; hideTipNow(); if (ED.problemsOpen) toggleProblems(false); }
@@ -2310,7 +2521,7 @@
   window.wireEditor = wireEditor;
   // app.js calls back/forward for ⌘[ / ⌘] before falling back to app history
   window.lfgEditor = {
-    open: openFile, save: saveActive, find: openFind, search: () => setPane("search", true),
+    open: openFile, save: saveActive, find: () => openPalette({}), search: () => openPalette({ scope: "project" }),
     active: navActive, back: navBack, forward: navForward,
     commands: openCommands, settings: openSettingsMenu, changes: () => setMode("changes"),
   };

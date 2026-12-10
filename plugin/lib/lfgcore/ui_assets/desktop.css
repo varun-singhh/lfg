@@ -1009,3 +1009,55 @@ html[data-material="glass"] :is(.cmdk, .drawer, .toast, .nav-ctx, .ws-sheet, .dk
 .ed-tip.ed-sym-tip { pointer-events: auto; }
 .ed-diff-side code { background: none !important; border: 0 !important; padding: 0 !important; border-radius: 0 !important;
   box-shadow: none !important; font-size: inherit; color: inherit; }
+
+/* ---------------------------------------------------------------- Editor: fit the window; parts scroll inside */
+.view.ed-full { height: calc(100vh - 48px); max-height: calc(100vh - 48px); overflow: hidden; }
+body.term-open .view.ed-full { height: calc(100vh - 48px - var(--term-h, 280px)); max-height: calc(100vh - 48px - var(--term-h, 280px)); }
+.ed-page { height: 100%; min-height: 0; overflow: hidden; }
+.ed-side, .ed-side-body, .ed-pane, .ed-main, .ed-body, .ed-changes, .ed-changes-side, .ed-changes-main { min-height: 0; }
+.ed-tree, .ed-changes-files, .ed-changes-main, .ed-results { overflow: auto; flex: 1; min-height: 0; }
+.ed-code { overflow: hidden; }
+.ed-changes { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+.ed-changes-side { display: flex; flex-direction: column; overflow: hidden; }
+.ed-dir.sel { background: var(--active); color: var(--text); }
+
+/* ---------------------------------------------------------------- Editor: ⌘F find panel (like ⌘K) */
+.ed-fp-wrap { position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, .18); display: flex; justify-content: center;
+  align-items: flex-start; padding-top: 9vh; }
+.ed-fp { width: min(720px, 92vw); max-height: 72vh; display: flex; flex-direction: column; background: var(--surface);
+  border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 24px 70px -20px rgba(0, 0, 0, .45); overflow: hidden; }
+.ed-fp-scope { display: flex; gap: 4px; padding: 8px 8px 0; }
+.ed-fp-scope button { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 10px;
+  border: 1px solid transparent; border-radius: 7px; background: none; color: var(--muted); cursor: pointer; text-align: left; min-width: 0; }
+.ed-fp-scope button b { font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+.ed-fp-scope button span { font-size: 11.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-fp-scope button:hover:not(:disabled) { background: var(--hover); }
+.ed-fp-scope button.on { background: var(--active); border-color: color-mix(in srgb, var(--blue) 40%, transparent); }
+.ed-fp-scope button.on b { color: var(--blue); }
+.ed-fp-scope button:disabled { opacity: .45; cursor: default; }
+.ed-fp-row { display: flex; align-items: center; gap: 6px; padding: 8px 10px 0; }
+.ed-fp-row input { flex: 1; min-width: 0; height: 34px; padding: 0 10px; font: 14px var(--sans); color: var(--text);
+  background: var(--page); border: 1px solid var(--line-2); border-radius: 7px; outline: none; }
+.ed-fp-row input:focus { border-color: var(--blue); box-shadow: 0 0 0 3px var(--focus); }
+.ed-fp-rt { width: 22px; height: 34px; border: 0; background: none; color: var(--faint); cursor: pointer; font-size: 15px;
+  border-radius: 5px; transition: transform .12s; }
+.ed-fp-rt.on { transform: rotate(90deg); color: var(--text-2); }
+.ed-fp-pad { width: 22px; flex: none; }
+.ed-fp-msg { padding: 8px 14px 4px; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; min-height: 16px; }
+.ed-fp-list { overflow: auto; padding: 0 6px 6px; min-height: 0; }
+.ed-fp-file { display: flex; align-items: center; gap: 7px; padding: 8px 8px 3px; font-size: 12.5px; position: sticky; top: 0;
+  background: var(--surface); }
+.ed-fp-file span { color: var(--faint); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-fp-file i { margin-left: auto; font-style: normal; font-size: 11px; color: var(--muted); background: var(--hover);
+  border-radius: 999px; padding: 0 7px; }
+.ed-fp-hit { display: flex; gap: 10px; padding: 4px 8px; border-radius: 6px; cursor: pointer;
+  font: 12.5px/1.5 var(--mono); color: var(--text-2); }
+.ed-fp-hit:hover { background: var(--hover); }
+.ed-fp-hit.on { background: var(--active); color: var(--text); }
+.ed-fp-ln { flex: none; min-width: 34px; text-align: right; color: var(--faint); }
+.ed-fp-tx { white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.ed-fp-tx mark { background: color-mix(in srgb, var(--blue) 30%, transparent); color: inherit; border-radius: 2px; }
+.ed-fp-empty { padding: 14px 10px; color: var(--muted); font-size: 13px; margin: 0; }
+.ed-fp-foot { display: flex; gap: 16px; padding: 7px 14px; border-top: 1px solid var(--line); font-size: 11px; color: var(--faint); }
+html[data-material="glass"] .ed-fp { background: color-mix(in srgb, var(--surface) 84%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(170%); backdrop-filter: blur(20px) saturate(170%); }

@@ -3798,7 +3798,7 @@ class TerminalTest(unittest.TestCase):
         self.assertIn(t["id"], [x["id"] for x in TM.listing()["terms"]])
         term = TM.get(t["id"])
         TM.close(t["id"])
-        for _ in range(50):
+        for _ in range(150):  # CI machines can take a few seconds to reap the shell
             if not term.alive:
                 break
             time.sleep(0.1)
