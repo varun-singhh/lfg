@@ -12,7 +12,7 @@ All notable changes to LFG. The version lives in `plugin/.claude-plugin/plugin.j
 
 ### Changed
 - Session tags show **in front of the session's name**, on your accent colour. **Tag** opens a tag-shaped box right there: type and press Enter.
-- The session menu is one row of plain options: **Pin · Tag · Edit · Delete**.
+- The session menu is a plain list: **Pin**, **Tag**, **Edit**, **Delete**, one per line, no icons.
 
 ## 1.4.0 (2026-12-10)
 

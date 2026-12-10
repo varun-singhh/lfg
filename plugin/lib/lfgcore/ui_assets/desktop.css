@@ -1168,3 +1168,7 @@ body.rail .ss-lbls { display: none; }
   font: 600 10.5px/16px var(--sans); padding: 0 6px; border-radius: 4px; margin-right: 6px; min-width: 4ch; max-width: 18ch; }
 .ss-lbl-in::placeholder { color: rgba(255, 255, 255, .7); }
 .tg.ulabel { background: var(--blue); color: #fff; }
+/* Session menu: a plain vertical list, one option per line */
+.ss-ctx { min-width: 150px; }
+.ss-ctx-row { flex-direction: column; gap: 0; }
+.ss-ctx .ss-ctx-row button[role="menuitem"] { width: 100%; justify-content: flex-start; text-align: left; padding: 7px 12px; font-size: 13px; }
