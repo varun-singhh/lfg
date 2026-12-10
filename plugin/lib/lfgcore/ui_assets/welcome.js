@@ -140,9 +140,11 @@
       if (j.status === "done") {
         draw("Restarting LFG…", `Version ${esc(rel.version)} is installed`, `<p class="dk-note">LFG closes and opens again in a few seconds.</p>`, "");
         // restart_app reopens the replaced app; older apps fall back to the engine's relaunch helper
-        if (!(window.lfgRestart && await window.lfgRestart())) {
-          draw("Updated", `Version ${esc(rel.version)} is installed`, `<p class="dk-note">Quit LFG from the menu bar and open it again to finish.</p>`, `<button class="btn small" data-dk="later">Close</button>`);
-        }
+        const stuck = () => draw("Updated", `Version ${esc(rel.version)} is installed`,
+          `<p class="dk-note">LFG didn't reopen on its own. Quit and reopen to finish.</p>`,
+          `<button class="btn small" data-dk="later">Later</button><button class="btn small primary" data-dk="relaunch">Quit and reopen</button>`);
+        if (!(window.lfgRestart && await window.lfgRestart(j.path))) stuck();
+        else setTimeout(stuck, 20000);  // still here: the app didn't quit, so offer the engine's relaunch
         return;
       }
       if (j.status === "error") draw("It didn't update", "LFG Desktop is unchanged.", `<p class="dk-note bad">${esc(j.error || "Unknown error.")}</p>`,
@@ -151,6 +153,12 @@
     card.addEventListener("click", async e => {
       const b = e.target.closest("[data-dk]"); if (!b) return;
       if (b.dataset.dk === "later") { set(key, "later"); card.remove(); return; }
+      if (b.dataset.dk === "relaunch") {
+        b.disabled = true;
+        const r = await window.save("desktop_relaunch", {});
+        if (r && r.ok === false) draw("Couldn't reopen", "", `<p class="dk-note bad">${esc(r.why || "Quit LFG from the menu bar and open it again.")}</p>`, `<button class="btn small" data-dk="later">Close</button>`);
+        return;
+      }
       if (b.dataset.dk === "update") {
         b.disabled = true;
         const r = await window.save("desktop_install", { confirmed: true });  // the click is the consent

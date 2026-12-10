@@ -412,22 +412,36 @@ fn start_status_thread(app: AppHandle) {
 /// the app again from the same place, which after an in-place update is the new version. Quitting runs the
 /// normal shutdown (the engine stops cleanly), and the new app starts a fresh engine with the updated code.
 #[tauri::command]
-fn restart_app(app: AppHandle) -> Result<(), String> {
+fn restart_app(app: AppHandle, path: Option<String>) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    // .../LFG.app/Contents/MacOS/lfg-desktop -> .../LFG.app; a dev build (no bundle) reopens the binary itself.
-    let bundle = exe
-        .ancestors()
-        .find(|p| p.extension().is_some_and(|e| e == "app"))
-        .map(|p| p.to_path_buf());
+    // Where the update was installed, when the page knows it; otherwise the bundle this process runs from
+    // (.../LFG.app/Contents/MacOS/lfg-desktop -> .../LFG.app). A dev build (no bundle) reopens the binary itself.
+    let installed = path
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.extension().is_some_and(|e| e == "app") && p.join("Contents").join("Info.plist").is_file());
+    let bundle = installed.or_else(|| {
+        exe.ancestors()
+            .find(|p| p.extension().is_some_and(|e| e == "app"))
+            .map(|p| p.to_path_buf())
+    });
     let target = bundle.clone().unwrap_or(exe.clone());
     let open = if bundle.is_some() {
         format!("/usr/bin/open -n {}", shell_quote(&target.to_string_lossy()))
     } else {
         format!("{} >/dev/null 2>&1 &", shell_quote(&target.to_string_lossy()))
     };
+    // Wait up to ~8 s for this process to quit; if it is still there (a stuck shutdown), end it, so the new app
+    // always opens. Each step goes to ~/.lfg/desktop/logs/restart.log.
+    let log = dirs_log();
     let script = format!(
-        "i=0; while kill -0 {pid} 2>/dev/null && [ $i -lt 150 ]; do sleep 0.2; i=$((i+1)); done; sleep 0.3; {open}",
-        pid = std::process::id()
+        "log={log}; echo \"$(date) restart: waiting for {pid}\" >> \"$log\"; \
+         i=0; while kill -0 {pid} 2>/dev/null && [ $i -lt 40 ]; do sleep 0.2; i=$((i+1)); done; \
+         if kill -0 {pid} 2>/dev/null; then echo \"$(date) restart: still running, ending it\" >> \"$log\"; \
+           kill -TERM {pid} 2>/dev/null; sleep 2; kill -KILL {pid} 2>/dev/null; sleep 0.5; fi; \
+         sleep 0.5; echo \"$(date) restart: opening {target}\" >> \"$log\"; {open} >> \"$log\" 2>&1",
+        log = shell_quote(&log),
+        pid = std::process::id(),
+        target = target.to_string_lossy().replace(['"', '\\', '$', '`'], "_"),
     );
     let mut cmd = std::process::Command::new("/bin/sh");
     cmd.args(["-c", &script])
@@ -437,12 +451,25 @@ fn restart_app(app: AppHandle) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        cmd.process_group(0); // outlives this app
+        cmd.process_group(0); // outlives the app
     }
     cmd.spawn().map_err(|e| e.to_string())?;
     QUITTING.store(true, Ordering::SeqCst);
+    // A normal quit stops the engine cleanly. If anything holds it up, leave anyway after a few seconds so the
+    // helper's reopen isn't kept waiting (the engine notices its parent is gone and stops on its own).
+    thread::spawn(|| {
+        thread::sleep(Duration::from_secs(6));
+        std::process::exit(0);
+    });
     app.exit(0);
     Ok(())
+}
+
+fn dirs_log() -> String {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let dir = std::path::Path::new(&home).join(".lfg").join("desktop").join("logs");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("restart.log").to_string_lossy().into_owned()
 }
 
 fn shell_quote(s: &str) -> String {

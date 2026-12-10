@@ -416,6 +416,9 @@ def save(what, body):
             if what == "desktop_brain_accept":
                 from . import brain as B
                 return B.accept(str(body.get("id") or ""), body.get("scope"))
+            if what == "desktop_brain_share_all":
+                from . import brain as B
+                return B.share_all(body.get("repo") or None, bool(body.get("dry_run")))
             if what == "desktop_brain_status":
                 from . import brain as B
                 return B.set_status(str(body.get("id") or ""), str(body.get("status") or ""),
@@ -428,6 +431,9 @@ def save(what, body):
                 return SH.export_bundle(body.get("dest"), body.get("repo"), body.get("ids"),
                                         bool(body.get("include_personal")), bool(body.get("zip")),
                                         body.get("author") or "")
+            if what == "desktop_brain_receive":
+                from . import share as SH
+                return SH.receive(body.get("files"))
             if what == "desktop_brain_import_preview":
                 from . import share as SH
                 return SH.preview_import(body.get("path"))
@@ -1060,7 +1066,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return no(404, "not found")
         size = int(self.headers.get("Content-Length") or 0)
         limit = MAX_UPLOAD if u.path in ("/api/save/sess_upload", "/api/save/editor_save",
-                                        "/api/save/editor_check") else MAX_BODY
+                                        "/api/save/editor_check", "/api/save/desktop_brain_receive") else MAX_BODY
         if not (self.headers.get("Content-Type") or "").startswith("application/json") or not 0 < size <= limit:
             return no(400, "expected a JSON body")
         try:

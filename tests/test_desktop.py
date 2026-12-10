@@ -335,7 +335,7 @@ class DesktopUpdateTest(unittest.TestCase):
                 mock.patch.object(DI.sys, "platform", "darwin"), mock.patch.object(DI.subprocess, "Popen") as po:
             self.assertTrue(DI.relaunch()["relaunching"])
         self.assertTrue(po.call_args.kwargs["start_new_session"])
-        self.assertIn("dev.lfg.desktop", po.call_args.args[0][2])
+        self.assertIn("open -n /Applications/LFG.app", po.call_args.args[0][2])
 
 
 class NotificationAgeTest(unittest.TestCase):
@@ -382,7 +382,7 @@ class RestartTest(unittest.TestCase):
             DI.relaunch()
         script = po.call_args.args[0][2]
         self.assertNotIn("osascript", script)
-        self.assertIn("open -b dev.lfg.desktop", script)
+        self.assertIn("open -n /Applications/LFG.app", script)  # by path, never a stale copy found by id
 
     def test_browser_restart_reexecs_after_clean_shutdown(self):
         from lfgcore import ui

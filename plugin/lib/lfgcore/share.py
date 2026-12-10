@@ -145,6 +145,42 @@ def _verify(path):
     return manifest
 
 
+MAX_RECEIVE = 20 * 1024 * 1024
+
+
+def receive(files):
+    """Save a bundle picked in the file chooser (a zip, or the files of a bundle folder) so it can be previewed and
+    imported by path. `files` is [{"path": relative path, "b64": contents}]. Returns {"path": where it was saved}."""
+    import base64
+    if not isinstance(files, list) or not files:
+        raise Invalid("choose a .lfgbrain zip or folder")
+    base = C.lfg_path("desktop", "brain", "incoming")
+    C.ensure_dir(base)
+    dest = tempfile.mkdtemp(prefix="picked-", dir=base)
+    total, written = 0, []
+    for f in files[:2000]:
+        rel = str((f or {}).get("path") or "").replace("\\", "/").lstrip("/")
+        parts = [x for x in rel.split("/") if x not in ("", ".")]
+        if not parts or ".." in parts:
+            raise Invalid("that bundle has unsafe paths")
+        try:
+            data = base64.b64decode(str(f.get("b64") or ""), validate=True)
+        except ValueError:
+            raise Invalid("couldn't read that file") from None
+        total += len(data)
+        if total > MAX_RECEIVE:
+            raise Invalid("that bundle is too big (20 MB at most)")
+        written.append(os.path.join(dest, *parts))
+        _write(written[-1], data)
+    if len(written) == 1 and zipfile.is_zipfile(written[0]):
+        return {"path": written[0]}
+    # A picked folder arrives as "<folder>/manifest.json" ...: point at the folder that holds the manifest.
+    for root, _dirs, names in os.walk(dest):
+        if MANIFEST in names:
+            return {"path": root}
+    raise Invalid("that isn't a .lfgbrain bundle (no manifest.json)")
+
+
 def preview_import(path):
     """Read a bundle and return a safe, non-mutating import plan."""
     path = _read_bundle(path)

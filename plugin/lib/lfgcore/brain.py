@@ -293,6 +293,36 @@ def accept(item_id, scope=None):
     return _replace(item)
 
 
+SHARE_ALL_SKIP = ("rejected", "archived", "superseded")
+
+
+def share_all(rid=None, dry_run=False):
+    """Make every live item (proposed or accepted, any scope) accepted and shareable in one go. Items that look like
+    they hold a secret are left as they are, since export would refuse them anyway. Returns counts."""
+    todo, secret = [], 0
+    for i in items(rid=rid):
+        if i.get("status") in SHARE_ALL_SKIP:
+            continue
+        if scan_secrets(_all_text(i)):
+            secret += 1
+            continue
+        if i.get("status") == "accepted" and i.get("scope") == "shareable":
+            continue
+        todo.append(i)
+    out = {"changed": len(todo), "personal": sum(i.get("scope") == "personal" for i in todo),
+           "proposed": sum(i.get("status") == "proposed" for i in todo), "skipped_secret": secret}
+    if dry_run or not todo:
+        return out
+    now, by_id = _now(), {}
+    for i in todo:
+        by_id[i["id"]] = dict(i, status="accepted", scope="shareable", confidence="human-confirmed", updated_at=now)
+    props = [by_id.pop(p.get("id"), p) for p in _proposals()]
+    props.extend(by_id.values())
+    _write_proposals(props)
+    rebuild(rid or "")
+    return out
+
+
 def set_status(item_id, status, superseded_by=""):
     if status not in STATUSES:
         raise Invalid("unknown status")

@@ -2,6 +2,16 @@
 
 All notable changes to LFG. The version lives in `plugin/.claude-plugin/plugin.json`.
 
+## 1.4.3 (2026-12-10)
+
+### Fixed
+- **Brain: Verify, Archive, Make shareable and Accept only worked once.** Each action redraws the list, and the new buttons had no click handler; one page-level handler now serves them all. Each action also says what it did.
+- **Updating LFG Desktop could stop at "Restarting LFG…".** The restart helper now opens the copy that was just installed (by its path), ends the old app if it hasn't quit within a few seconds, and logs each step to `~/.lfg/desktop/logs/restart.log`. If LFG is still open 20 seconds later, **Quit and reopen** appears.
+
+### Added
+- **Brain: import by choosing a file.** **Import .lfgbrain…** opens the file chooser for a bundle zip, and **Import folder…** for an exported folder; no typing paths.
+- **Brain: Make all shareable.** One button accepts every live item (proposed or accepted, any scope) and marks it shareable, so Export includes it. It asks first and says how many proposals and personal items it will change. Archived, rejected and superseded items are left alone, and items that look like they contain a secret are held back.
+
 ## 1.4.2 (2026-12-10)
 
 ### Fixed
