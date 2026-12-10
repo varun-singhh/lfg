@@ -7,7 +7,9 @@ Personal scope is excluded unless the user explicitly reclassifies an item and s
 import hashlib
 import json
 import os
+import re
 import tempfile
+import time
 import zipfile
 
 from . import brain as B
@@ -39,7 +41,11 @@ def export_bundle(dest, rid=None, ids=None, include_personal=False, zip_it=False
     """Write a .lfgbrain bundle to `dest`. Returns manifest and path."""
     if not dest:
         raise Invalid("choose where to save it")
-    dest = os.path.abspath(os.path.expanduser(str(dest)))
+    # pasted paths often carry quotes
+    dest = os.path.abspath(os.path.expanduser(str(dest).strip().strip("'\"").strip()))
+    if os.path.isdir(dest) and os.listdir(dest):  # a folder like ~/Desktop: put the bundle inside it
+        dest = os.path.join(dest, "%s-brain-%s.lfgbrain" % (re.sub(r"[^\w.-]+", "-", rid or "lfg").strip("-") or "lfg",
+                                                            time.strftime("%Y%m%d-%H%M%S")))
     if os.path.exists(dest) and not os.path.isdir(dest) and not (zip_it and dest.endswith(".zip")):
         raise Invalid("that destination is a file")
     if not zip_it and os.path.isdir(dest) and os.listdir(dest):
@@ -99,7 +105,7 @@ def export_bundle(dest, rid=None, ids=None, include_personal=False, zip_it=False
 
 
 def _read_bundle(path):
-    path = os.path.abspath(os.path.expanduser(str(path or "")))
+    path = os.path.abspath(os.path.expanduser(str(path or "").strip().strip("'\"").strip()))
     if not os.path.exists(path):
         raise Invalid("that bundle is gone")
     if zipfile.is_zipfile(path):

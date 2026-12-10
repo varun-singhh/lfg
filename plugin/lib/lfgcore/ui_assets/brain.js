@@ -9,7 +9,11 @@
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const api = (view, params = {}) => window.api(view, params);
-  const save = (what, body) => window.save(what, body);
+  const save = async (what, body) => {  // window.save reports failures as {ok:false, why}; surface them as errors
+    const r = await window.save(what, body);
+    if (r && r.ok === false) throw new Error(String(r.why || "That didn't work"));
+    return r;
+  };
   const toast = t => (typeof window.toastText === "function" ? window.toastText(t) : console.log(t));
   const ago = window.ago || (t => t || "");
   const desktop = () => !!window.__LFG_DESKTOP__;
@@ -133,12 +137,12 @@
       toast("Saved as a proposal");
     });
     $("#br-export", root)?.addEventListener("click", async () => {
-      const dest = prompt("Save the .lfgbrain bundle where? (a folder path; .zip is added if you choose zip)");
+      const dest = prompt("Save the .lfgbrain bundle in which folder? Only accepted, shareable items are exported.", "~/Desktop");
       if (!dest) return;
       const zip = confirm("Make a zip file? OK = zip, Cancel = folder");
       try {
         const r = await save("desktop_brain_export", { dest, repo: window.__lfgState?.repo || "", zip, ids: [] });
-        toast(`Exported ${r.count || 0} items to ${r.path}`);
+        toast(`Exported ${r.count} item${r.count === 1 ? "" : "s"} to ${r.path}`);
       } catch (e) { toast(e.message || "Export failed"); }
     });
     $("#br-import", root)?.addEventListener("click", async () => {

@@ -2,6 +2,13 @@
 
 All notable changes to LFG. The version lives in `plugin/.claude-plugin/plugin.json`.
 
+## 1.4.2 (2026-12-10)
+
+### Fixed
+- **Brain export said "Exported 0 items" when nothing was exported.** The Brain page now shows the real reason when export, import, accept, verify or share fails (for example: only accepted items marked **Shareable** can be exported).
+- **Exporting to a folder that already has files in it** (like `~/Desktop`) now puts a new `<repo>-brain-<date>.lfgbrain` bundle, or `.zip`, inside it instead of refusing.
+- Paths pasted with quotes (`"~/Desktop"`) work for Brain export and import.
+
 ## 1.4.1 (2026-12-10)
 
 ### Fixed
