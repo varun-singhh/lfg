@@ -1,14 +1,11 @@
 //! The menu-bar item. Like Wi-Fi or AirDrop: one click shows what matters now and the few actions worth
 //! taking from anywhere. The engine is never called while a lock is held on the main thread.
 
+use std::cell::RefCell;
 use std::sync::Mutex;
 
-use tauri::{
-    image::Image,
-    menu::{IconMenuItem, Menu, MenuItem, PredefinedMenuItem},
-    tray::TrayIconBuilder,
-    AppHandle, Emitter, Manager, Runtime,
-};
+use muda::{ContextMenu, IconMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::{image::Image, tray::TrayIconBuilder, AppHandle, Emitter, Manager, Runtime};
 
 use crate::engine::Engine;
 use crate::spark;
@@ -53,30 +50,74 @@ impl Default for TrayStatus {
     }
 }
 
-/// The menu's live rows, kept so they can be updated in place. Replacing the whole menu every few seconds
-/// would close it under the pointer.
-pub struct TrayRows<R: Runtime> {
-    header: MenuItem<R>,
-    needs: MenuItem<R>,
-    memory: IconMenuItem<R>,
-    usage: IconMenuItem<R>,
-    wake: MenuItem<R>,
-    sleep: MenuItem<R>,
-    last: Mutex<Option<TrayStatus>>,
+/// The menu and its live rows. AppKit objects: they live on the main thread and are updated there in place.
+struct Rows {
+    _menu: Menu,
+    header: MenuItem,
+    needs: MenuItem,
+    memory: IconMenuItem,
+    usage: IconMenuItem,
+    wake: MenuItem,
+    sleep: MenuItem,
 }
 
+thread_local! {
+    static ROWS: RefCell<Option<Rows>> = const { RefCell::new(None) };
+}
+static LAST: Mutex<Option<TrayStatus>> = Mutex::new(None);
+
+/// The menu-bar item. The menu is handed to macOS itself (NSStatusItem.menu), the way native menu-bar apps do,
+/// so it opens on any Space, over full-screen apps too, without activating LFG first.
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
-    let (menu, rows) = build_menu(app, &TrayStatus::default())?;
-    app.manage(rows);
+    let s = TrayStatus::default();
+    let l = labels(&s);
+    let item = |id: &str, text: &str, enabled: bool| MenuItem::with_id(id, text, enabled, None);
+    let header = item("status", &l.header, false);
+    let needs = item("needs", &l.needs, true);
+    let memory = IconMenuItem::with_id("memory", &l.memory, true, Some(l.mem_icon()), None);
+    let usage = IconMenuItem::with_id("usage", &l.usage, true, Some(l.usage_icon()), None);
+    let wake = item("wake", l.wake, !s.awake);
+    let sleep = item("sleep", "Allow Sleep Now", s.awake);
+    let menu = Menu::new();
+    let sep = PredefinedMenuItem::separator;
+    menu.append_items(&[
+        &header, &needs, &sep(), &memory, &usage, &sep(),
+        &item("open", "Open LFG", true), &item("overview", "Overview", true),
+        &item("quick", "Quick Ask   ⌘⇧Space", true), &item("new-workspace", "Open Repo in New Tab…", true), &sep(),
+        &wake, &sleep, &item("activity", "Open Activity Monitor", true), &sep(),
+        &item("quit", "Quit LFG", true),
+    ]).map_err(|e| tauri::Error::Anyhow(e.into()))?;
+    let ns_menu = menu.ns_menu() as usize;
+    ROWS.with(|r| *r.borrow_mut() = Some(Rows { _menu: menu, header, needs, memory, usage, wake, sleep }));
+
     let icon = Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
-    TrayIconBuilder::with_id(TRAY_ID)
+    let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon_templated(icon) // monochrome: macOS tints it for light and dark menu bars
         .tooltip("LFG")
-        .menu(&menu)
-        .show_menu_on_left_click(true) // macOS convention: a click opens the menu
-        .on_menu_event(|app, event| on_menu(app, event.id.as_ref()))
         .build(app)?;
+    #[cfg(target_os = "macos")]
+    let _ = tray.with_inner_tray_icon(move |t| attach_native_menu(t.ns_status_item(), ns_menu));
+    // The tray's items are muda items, so their clicks arrive as app menu events.
+    app.on_menu_event(|app, event| on_menu(app, event.id().as_ref()));
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn attach_native_menu(item: Option<objc2::rc::Retained<objc2_app_kit::NSStatusItem>>, ns_menu: usize) {
+    use objc2::rc::Retained;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSMenu;
+    let (Some(item), Some(mtm)) = (item, MainThreadMarker::new()) else { return };
+    let Some(menu) = (unsafe { Retained::retain(ns_menu as *mut NSMenu) }) else { return };
+    item.setMenu(Some(&menu));
+    // tray-icon lays its own click view over the button; hide it so AppKit opens the menu natively.
+    if let Some(button) = item.button(mtm) {
+        for v in button.subviews().iter() {
+            if v.class().name().to_bytes() == b"TaoTrayTarget" {
+                v.setHidden(true);
+            }
+        }
+    }
 }
 
 fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
@@ -113,8 +154,8 @@ struct Labels {
     memory: String,
     usage: String,
     wake: &'static str,
-    mem_img: Image<'static>,
-    usage_img: Image<'static>,
+    mem_rgba: Vec<u8>,
+    usage_rgba: Vec<u8>,
 }
 
 fn labels(s: &TrayStatus) -> Labels {
@@ -153,59 +194,46 @@ fn labels(s: &TrayStatus) -> Labels {
             format!("Claude usage  ${:.2} today · ${:.0} this week", s.usage_today, s.usage_week)
         },
         wake: if s.awake { "Keeping Mac Awake ✓" } else { "Keep Mac Awake for 1 Hour" },
-        mem_img: Image::new_owned(spark::draw(&s.memory_series, Some(1.0), mem_color), spark::W, spark::H),
-        usage_img: Image::new_owned(spark::draw(&s.usage_series, None, spark::BLUE), spark::W, spark::H),
+        mem_rgba: spark::draw(&s.memory_series, Some(1.0), mem_color),
+        usage_rgba: spark::draw(&s.usage_series, None, spark::BLUE),
     }
 }
 
-fn build_menu(app: &AppHandle, s: &TrayStatus) -> tauri::Result<(Menu<tauri::Wry>, TrayRows<tauri::Wry>)> {
-    let l = labels(s);
-    let header = MenuItem::with_id(app, "status", &l.header, false, None::<&str>)?;
-    let needs = MenuItem::with_id(app, "needs", &l.needs, true, None::<&str>)?;
-    let memory = IconMenuItem::with_id(app, "memory", &l.memory, true, Some(l.mem_img), None::<&str>)?;
-    let usage = IconMenuItem::with_id(app, "usage", &l.usage, true, Some(l.usage_img), None::<&str>)?;
-    let open = MenuItem::with_id(app, "open", "Open LFG", true, None::<&str>)?;
-    let overview = MenuItem::with_id(app, "overview", "Overview", true, None::<&str>)?;
-    let quick = MenuItem::with_id(app, "quick", "Quick Ask   ⌘⇧Space", true, None::<&str>)?;
-    let new_ws = MenuItem::with_id(app, "new-workspace", "Open Repo in New Tab…", true, None::<&str>)?;
-    let wake = MenuItem::with_id(app, "wake", l.wake, !s.awake, None::<&str>)?;
-    let sleep = MenuItem::with_id(app, "sleep", "Allow Sleep Now", s.awake, None::<&str>)?;
-    let activity = MenuItem::with_id(app, "activity", "Open Activity Monitor", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit LFG", true, None::<&str>)?;
-    let sep = || PredefinedMenuItem::separator(app);
-    let menu = Menu::with_items(
-        app,
-        &[
-            &header, &needs, &sep()?, &memory, &usage, &sep()?,
-            &open, &overview, &quick, &new_ws, &sep()?,
-            &wake, &sleep, &activity, &sep()?,
-            &quit,
-        ],
-    )?;
-    let rows = TrayRows { header, needs, memory, usage, wake, sleep, last: Mutex::new(None) };
-    Ok((menu, rows))
+impl Labels {
+    fn mem_icon(&self) -> muda::Icon {
+        muda::Icon::from_rgba(self.mem_rgba.clone(), spark::W, spark::H).expect("sparkline size")
+    }
+    fn usage_icon(&self) -> muda::Icon {
+        muda::Icon::from_rgba(self.usage_rgba.clone(), spark::W, spark::H).expect("sparkline size")
+    }
 }
 
-/// Update the rows, tooltip and the small count beside the icon, in place. Called only when something changed.
+/// Update the rows (on the main thread, in place), the tooltip and the small count beside the icon.
 pub fn refresh(app: &AppHandle, s: &TrayStatus) {
-    let Some(rows) = app.try_state::<TrayRows<tauri::Wry>>() else { return };
     {
-        let mut last = rows.last.lock().unwrap_or_else(|e| e.into_inner());
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
         if last.as_ref() == Some(s) {
             return;
         }
         *last = Some(s.clone());
     }
-    let l = labels(s);
-    let _ = rows.header.set_text(&l.header);
-    let _ = rows.needs.set_text(&l.needs);
-    let _ = rows.memory.set_text(&l.memory);
-    let _ = rows.memory.set_icon(Some(l.mem_img));
-    let _ = rows.usage.set_text(&l.usage);
-    let _ = rows.usage.set_icon(Some(l.usage_img));
-    let _ = rows.wake.set_text(l.wake);
-    let _ = rows.wake.set_enabled(!s.awake);
-    let _ = rows.sleep.set_enabled(s.awake);
+    let st = s.clone();
+    let _ = app.run_on_main_thread(move || {
+        let l = labels(&st);
+        ROWS.with(|r| {
+            if let Some(r) = r.borrow().as_ref() {
+                r.header.set_text(&l.header);
+                r.needs.set_text(&l.needs);
+                r.memory.set_text(&l.memory);
+                r.memory.set_icon(Some(l.mem_icon()));
+                r.usage.set_text(&l.usage);
+                r.usage.set_icon(Some(l.usage_icon()));
+                r.wake.set_text(l.wake);
+                r.wake.set_enabled(!st.awake);
+                r.sleep.set_enabled(st.awake);
+            }
+        });
+    });
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let tooltip = format!(
             "LFG · {} active · {} need{} you · memory {}",

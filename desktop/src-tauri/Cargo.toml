@@ -1,6 +1,6 @@
 [package]
 name = "lfg-desktop"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2021"
 rust-version = "1.77"
 description = "LFG for macOS"
@@ -15,13 +15,14 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-global-shortcut = "2"
+muda = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSWindowTabGroup", "NSGraphics", "NSAlert", "NSTextField", "NSControl", "NSView", "NSResponder", "NSButton", "NSApplication"] }
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSWindowTabGroup", "NSGraphics", "NSAlert", "NSTextField", "NSControl", "NSView", "NSResponder", "NSButton", "NSApplication", "NSStatusItem", "NSStatusBarButton", "NSMenu", "NSWindowTab"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKUIDelegate"] }
 block2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSGeometry"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSGeometry", "NSArray"] }

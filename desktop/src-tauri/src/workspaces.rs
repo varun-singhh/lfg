@@ -148,7 +148,9 @@ fn merge_into_main<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>) ->
         let new_win: Retained<NSWindow> = Retained::retain(win_ptr).ok_or("no workspace NSWindow")?;
         main_win.setTabbingMode(NSWindowTabbingMode::Preferred);
         new_win.setTabbingMode(NSWindowTabbingMode::Preferred);
-        main_win.addTabbedWindow_ordered(&new_win, NSWindowOrderingMode::Above);
+        // New tabs go at the end of the tab bar, after the last open tab, not right after the main window.
+        let last = main_win.tabbedWindows().and_then(|tabs| tabs.lastObject()).unwrap_or(main_win.clone());
+        last.addTabbedWindow_ordered(&new_win, NSWindowOrderingMode::Above);
     }
     Ok(())
 }
