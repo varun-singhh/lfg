@@ -92,6 +92,7 @@
       <div id="br-form" hidden>${formHtml()}</div>
       <div class="section">
         <div class="brain-io">
+          <button class="btn small" id="br-share-all" data-tip="Accept every item and mark it shareable, so Export includes it">Make all shareable</button>
           <button class="btn small" id="br-export">Export .lfgbrain…</button>
           <button class="btn small" id="br-import">Import .lfgbrain…</button>
           <span class="muted small">Manual only. Personal knowledge never leaves the Mac.</span>
@@ -135,6 +136,18 @@
       $("#br-form", root).hidden = true;
       await reload();
       toast("Saved as a proposal");
+    });
+    $("#br-share-all", root)?.addEventListener("click", async () => {
+      const repo = window.__lfgState?.repo || "";
+      try {
+        const plan = await save("desktop_brain_share_all", { repo, dry_run: true });
+        if (!plan.changed) return toast(plan.skipped_secret ? `Nothing to change (${plan.skipped_secret} held back: they look like they contain a secret)` : "Everything is already shareable");
+        const notes = [plan.proposed ? `${plan.proposed} proposed will be accepted` : "", plan.personal ? `${plan.personal} personal will become shareable` : ""].filter(Boolean);
+        if (!confirm(`Make ${plan.changed} item${plan.changed === 1 ? "" : "s"} shareable?${notes.length ? "\n\n" + notes.join("\n") : ""}\n\nShareable items are included when you export a .lfgbrain bundle.`)) return;
+        const r = await save("desktop_brain_share_all", { repo });
+        toast(`${r.changed} item${r.changed === 1 ? "" : "s"} now shareable${r.skipped_secret ? ` · ${r.skipped_secret} held back (possible secret)` : ""}`);
+        if (typeof refresh === "function") refresh(); else await reload();
+      } catch (e) { toast(e.message || "Couldn't change them"); }
     });
     $("#br-export", root)?.addEventListener("click", async () => {
       const dest = prompt("Save the .lfgbrain bundle in which folder? Only accepted, shareable items are exported.", "~/Desktop");

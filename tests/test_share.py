@@ -103,6 +103,23 @@ class ShareTest(unittest.TestCase):
         with self.assertRaises(S.Invalid):
             S.card(item["id"])
 
+    def test_share_all_makes_everything_exportable(self):
+        a = B.propose({"statement": "Repo rule", "scope": "repository", "repo": "r1"})
+        B.accept(a["id"])
+        B.propose({"statement": "Still a proposal", "scope": "personal", "repo": "r1"})
+        gone = B.propose({"statement": "Old idea", "scope": "repository", "repo": "r1"})
+        B.set_status(gone["id"], "archived")
+        with self.assertRaises(S.Invalid):
+            S.export_bundle(os.path.join(self.tmp, "before"), rid="r1")
+        plan = B.share_all("r1", dry_run=True)
+        self.assertEqual((plan["changed"], plan["proposed"], plan["personal"]), (2, 1, 1))
+        self.assertEqual(len(B.exportable(rid="r1")), 0)  # a dry run changes nothing
+        self.assertEqual(B.share_all("r1")["changed"], 2)
+        self.assertEqual(B.share_all("r1")["changed"], 0)
+        res = S.export_bundle(os.path.join(self.tmp, "after"), rid="r1")
+        self.assertEqual(res["count"], 2)
+        self.assertEqual(B.get(gone["id"])["status"], "archived")
+
     def test_export_into_existing_folder_makes_a_bundle_inside(self):
         self._shareable()
         dest = os.path.join(self.tmp, "Exports")

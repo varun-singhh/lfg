@@ -2,6 +2,11 @@
 
 All notable changes to LFG. The version lives in `plugin/.claude-plugin/plugin.json`.
 
+## 1.4.3 (2026-12-10)
+
+### Added
+- **Brain: Make all shareable.** One button accepts every live item (proposed or accepted, any scope) and marks it shareable, so Export includes it. It asks first and says how many proposals and personal items it will change. Archived, rejected and superseded items are left alone, and items that look like they contain a secret are held back.
+
 ## 1.4.2 (2026-12-10)
 
 ### Fixed

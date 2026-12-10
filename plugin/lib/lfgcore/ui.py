@@ -416,6 +416,9 @@ def save(what, body):
             if what == "desktop_brain_accept":
                 from . import brain as B
                 return B.accept(str(body.get("id") or ""), body.get("scope"))
+            if what == "desktop_brain_share_all":
+                from . import brain as B
+                return B.share_all(body.get("repo") or None, bool(body.get("dry_run")))
             if what == "desktop_brain_status":
                 from . import brain as B
                 return B.set_status(str(body.get("id") or ""), str(body.get("status") or ""),
