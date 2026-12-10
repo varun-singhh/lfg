@@ -1559,18 +1559,18 @@ async function offerTours() {
 
 // ------------------------------------------------------------------ pages
 const NAV = [["sessions", "Studio"], ["inbox", "Overview"], ["todos", "Todos"], ["runs", "Runs"], ["issues", "Issues"], ["review", "Reviews"], ["conflicts", "Conflicts"], ["checks", "Checks"], ["code", "Code"], ["insights", "Insights"], ["docs", "Docs"],
-  ["knowledge", "Knowledge"], ["usage", "Usage"], ["skills", "Skills"], ["integrations", "Integrations"], ["settings", "Settings"], ["help", "Help"]];
+  ["knowledge", "Knowledge"], ["editor", "Editor"], ["usage", "Usage"], ["skills", "Skills"], ["integrations", "Integrations"], ["settings", "Settings"], ["help", "Help"]];
 const TITLES = Object.fromEntries(NAV);
 TITLES.onboarding = "Welcome"; TITLES.lfg = "Home";
-TITLES.work = "Work"; TITLES.brainpage = "Brain"; TITLES.power = "Memory & Power";
+TITLES.work = "Work"; TITLES.brainpage = "Brain"; TITLES.power = "Memory & Power"; TITLES.editor = "Editor";
 const PAGES = {};
 state.pages = NAV.map(p => p[0]);  // visible nav pages, set from onboarding
 
 /* The sidebar is deliberately small. Every page stays reachable from ⌘K or Settings; the user chooses what sits
    in the sidebar and in what order. "Show all" keeps the old behaviour for people who want it. */
-const DEFAULT_NAV = ["sessions", "work", "inbox", "review", "docs", "usage", "integrations", "settings", "help"];
-const DESKTOP_NAV = ["sessions", "work", "inbox", "review", "docs", "usage", "power", "integrations", "settings", "help"];
-const ALL_PAGES = ["sessions", "inbox", "work", "todos", "runs", "issues", "review", "conflicts", "checks", "code", "insights", "docs", "knowledge", "brainpage", "power", "integrations", "usage", "skills", "settings", "help"];
+const DEFAULT_NAV = ["sessions", "work", "editor", "inbox", "review", "docs", "usage", "integrations", "settings", "help"];
+const DESKTOP_NAV = ["sessions", "work", "editor", "inbox", "review", "docs", "usage", "power", "integrations", "settings", "help"];
+const ALL_PAGES = ["sessions", "inbox", "work", "editor", "todos", "runs", "issues", "review", "conflicts", "checks", "code", "insights", "docs", "knowledge", "brainpage", "power", "integrations", "usage", "skills", "settings", "help"];
 function sidebarLayout() {
   let raw = null;
   try { raw = JSON.parse(localStorage.getItem("lfg.nav.order") || "null"); } catch (e) { raw = null; }
@@ -1583,7 +1583,12 @@ function sidebarLayout() {
   const seen = new Set();
   const items = raw.items.filter(it => it && valid.has(it.k) && !seen.has(it.k) && (seen.add(it.k), true))
     .map(it => ({ k: it.k, on: !!it.on }));
-  // new pages shipped after the user's layout was saved: append hidden, never silently clutter the sidebar
+  // A headline page shipped after the layout was saved shows once, after Work (the user can still hide it);
+  // any other new page goes under More, so the sidebar never fills up on its own.
+  for (const k of ["editor"]) if (!seen.has(k)) {
+    const at = items.findIndex(it => it.k === "work");
+    items.splice(at < 0 ? 1 : at + 1, 0, { k, on: true }); seen.add(k);
+  }
   for (const k of ALL_PAGES) if (!seen.has(k)) items.push({ k, on: false });
   return { version: 1, showAll: !!raw.showAll, items };
 }
@@ -4582,7 +4587,7 @@ function wireHelp(root) {
 
 // ------------------------------------------------------------------ shell
 /* Group labels are for the all-pages view; the default order is the user's own list. */
-const NAV_GROUPS = [["Work", ["sessions", "work", "inbox", "runs", "review", "checks", "todos", "issues", "conflicts"]], ["Project", ["docs", "code", "insights", "knowledge", "brainpage"]], ["LFG", ["integrations", "usage", "power", "skills", "settings", "help"]]];
+const NAV_GROUPS = [["Work", ["sessions", "work", "inbox", "runs", "review", "checks", "todos", "issues", "conflicts"]], ["Project", ["editor", "docs", "code", "insights", "knowledge", "brainpage"]], ["LFG", ["integrations", "usage", "power", "skills", "settings", "help"]]];
 /* 24px line icons, drawn for these pages (stroke = currentColor) */
 const ICON = {
   home: "M3 10.5 12 3l9 7.5M5 9v11h5v-6h4v6h5V9",
@@ -4934,6 +4939,7 @@ async function route(opts) {
   const seq = ++renderSeq, view = $("#view"), y = window.scrollY;
   view.classList.toggle("wide", (key === "review" && !!arg) || key === "sessions");
   view.classList.toggle("studio", key === "sessions");
+  view.classList.toggle("ed-full", key === "editor");
   $("#update-banner").hidden = key === "help";  // Help has no update banner; the sidebar shows the version  // fills the window; its own parts scroll
   view.classList.toggle("welcome", key === "onboarding");  // the review screens are two panes: use the width
   const open = soft ? $$("details[open]", view).map((d, i) => d.id || "i" + i) : [];
@@ -4961,6 +4967,7 @@ async function route(opts) {
   if (key === "brainpage" && window.wireBrain) wireBrain(view);
   if (key === "connections") { const box = $("#conn-box", view) || view; if (window.wireConnections) wireConnections(box); }
   if (key === "power" && window.wirePower) wirePower(view);
+  if (key === "editor" && window.wireEditor) wireEditor(view);
   if (key === "settings") wireSidebarSettings(view);
   if (key === "integrations") {
     const conn = $("#conn-box", view);
@@ -6007,6 +6014,27 @@ function drawSideVersion(u, checking) {
 }
 /* The update sheet: what's new, the exact command, and Update now, which runs that command in your clone
    (git pull, then ./install.sh) only when you click it. */
+/* Restart LFG so a finished update takes effect, with no manual quit. LFG Desktop restarts the whole app
+   (a fresh engine with the new code; a new app if it was replaced). The browser dashboard restarts its server on
+   the same port and this page reloads when it answers again. */
+async function lfgRestart() {
+  const inv = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
+  if (window.__LFG_DESKTOP__ && inv) {
+    try { await inv("restart_app"); return true; } catch (e) { /* an older app: ask the engine to relaunch it */ }
+    try { const r = await save("desktop_relaunch", {}); return !!(r && r.ok !== false); } catch (e) { return false; }
+  }
+  const r = await save("engine_restart", {});
+  if (!r || r.ok === false) return false;
+  const start = Date.now();
+  await new Promise(res => setTimeout(res, 1500));
+  while (Date.now() - start < 60000) {
+    try { const x = await fetch("/api/updates", { cache: "no-store", headers: lfgHeaders() }); if (x.ok) { location.reload(); return true; } } catch (e) { /* still restarting */ }
+    await new Promise(res => setTimeout(res, 700));
+  }
+  return false;
+}
+window.lfgRestart = lfgRestart;
+
 let updPoll = null;
 async function openUpdate() {
   let u; try { u = await api("updates"); } catch (e) { return; }
@@ -6029,7 +6057,8 @@ async function openUpdate() {
       const log = (j.log || []).length ? `<pre class="raw upd-log">${esc(j.log.join("\n"))}</pre>` : "";
       if (j.status === "running") { box.innerHTML = `<div class="upd-step"><span class="spin"></span>${esc(j.step || "Updating…")}</div>${log}`; updPoll = setTimeout(paint, 1200); return; }
       if (j.status === "done") {
-        box.innerHTML = `<div class="callout ok"><b>Updated${j.version ? " to " + esc(j.version) : ""}.</b> ${window.__LFG_DESKTOP__
+        box.innerHTML = `<div class="upd-step"><span class="spin"></span><b>Updated${j.version ? " to " + esc(j.version) : ""}. Restarting LFG…</b></div>${log}`;
+        if (!(await lfgRestart())) box.innerHTML = `<div class="callout ok"><b>Updated${j.version ? " to " + esc(j.version) : ""}.</b> ${window.__LFG_DESKTOP__
           ? "Quit LFG from the menu bar and open it again to finish."
           : "Restart the dashboard to finish: in the terminal running <code>lfg ui</code>, press Ctrl-C and run it again."}</div>${log}`;
         return;

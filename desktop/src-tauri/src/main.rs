@@ -35,6 +35,7 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             retry_engine,
+            restart_app,
             reveal_engine_log,
             quit_app,
             open_workspace,
@@ -390,6 +391,47 @@ fn start_status_thread(app: AppHandle) {
             thread::sleep(Duration::from_secs(5));
         }
     });
+}
+
+/// Restart LFG Desktop after an update: a small detached helper waits for this process to end, then opens
+/// the app again from the same place, which after an in-place update is the new version. Quitting runs the
+/// normal shutdown (the engine stops cleanly), and the new app starts a fresh engine with the updated code.
+#[tauri::command]
+fn restart_app(app: AppHandle) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // .../LFG.app/Contents/MacOS/lfg-desktop -> .../LFG.app; a dev build (no bundle) reopens the binary itself.
+    let bundle = exe
+        .ancestors()
+        .find(|p| p.extension().is_some_and(|e| e == "app"))
+        .map(|p| p.to_path_buf());
+    let target = bundle.clone().unwrap_or(exe.clone());
+    let open = if bundle.is_some() {
+        format!("/usr/bin/open -n {}", shell_quote(&target.to_string_lossy()))
+    } else {
+        format!("{} >/dev/null 2>&1 &", shell_quote(&target.to_string_lossy()))
+    };
+    let script = format!(
+        "i=0; while kill -0 {pid} 2>/dev/null && [ $i -lt 150 ]; do sleep 0.2; i=$((i+1)); done; sleep 0.3; {open}",
+        pid = std::process::id()
+    );
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.args(["-c", &script])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0); // outlives this app
+    }
+    cmd.spawn().map_err(|e| e.to_string())?;
+    QUITTING.store(true, Ordering::SeqCst);
+    app.exit(0);
+    Ok(())
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 #[tauri::command]

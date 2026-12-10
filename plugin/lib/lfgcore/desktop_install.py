@@ -196,9 +196,12 @@ def relaunch():
     detached, in its own session, so it outlives the engine that started it."""
     if sys.platform != "darwin" or not installed():
         raise Invalid("LFG Desktop isn't installed")
-    script = ("sleep 1; /usr/bin/osascript -e 'tell application id \"%s\" to quit'; "
-              "for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -f 'LFG.app/Contents/MacOS' >/dev/null || break; sleep 1; done; "
-              "/usr/bin/open -b %s" % (BUNDLE_ID, BUNDLE_ID))
+    # No AppleScript: "tell application to quit" needs macOS Automation permission and fails silently without it.
+    # SIGTERM ends the app; its engine notices its parent is gone and shuts down cleanly on its own.
+    app = "'LFG.app/Contents/MacOS/'"
+    script = ("sleep 1; /usr/bin/pkill -TERM -f %s; "
+              "for i in $(seq 1 50); do /usr/bin/pgrep -f %s >/dev/null || break; sleep 0.2; done; "
+              "/usr/bin/pkill -KILL -f %s; sleep 0.5; /usr/bin/open -b %s" % (app, app, app, BUNDLE_ID))
     subprocess.Popen(["/bin/sh", "-c", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
     return {"ok": True, "relaunching": True}

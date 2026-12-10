@@ -139,7 +139,10 @@
       if (j.status === "running") { draw("Updating LFG Desktop", `Version ${esc(rel.version)}`, `<div class="dk-progress"><span class="spin"></span>${esc(j.step || "Updating…")}</div>`, ""); return setTimeout(poll, 1000); }
       if (j.status === "done") {
         draw("Restarting LFG…", `Version ${esc(rel.version)} is installed`, `<p class="dk-note">LFG closes and opens again in a few seconds.</p>`, "");
-        try { await window.save("desktop_relaunch", {}); } catch (e) { /* the engine is going away */ }
+        // restart_app reopens the replaced app; older apps fall back to the engine's relaunch helper
+        if (!(window.lfgRestart && await window.lfgRestart())) {
+          draw("Updated", `Version ${esc(rel.version)} is installed`, `<p class="dk-note">Quit LFG from the menu bar and open it again to finish.</p>`, `<button class="btn small" data-dk="later">Close</button>`);
+        }
         return;
       }
       if (j.status === "error") draw("It didn't update", "LFG Desktop is unchanged.", `<p class="dk-note bad">${esc(j.error || "Unknown error.")}</p>`,

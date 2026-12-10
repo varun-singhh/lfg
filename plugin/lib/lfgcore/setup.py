@@ -537,6 +537,10 @@ def _repos_with_graphs():
 # ---------------------------------------------------------------- what's new (printed once after an update)
 
 WHATS_NEW = {
+    "1.2.0": ["Editor: browse your repo's files, edit and save them, find and replace in a file (⌘F), and search "
+              "and replace across the project (⌘⇧F). It's in the sidebar.",
+              "Updates finish on their own: after Update now or Update and restart, LFG restarts itself on the new "
+              "version."],
     "1.1.1": ["The LFG menu-bar item opens over full-screen apps, and new repo tabs open at the end of the tab bar."],
     "1.1.0": ["LFG Desktop now updates itself: when a new version is out, the app offers Update and restart.",
               "Repo tabs keep their own repo, the menu bar works over full-screen apps, and the memory "
