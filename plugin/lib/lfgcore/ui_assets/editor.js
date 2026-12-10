@@ -834,6 +834,8 @@
     ED.probs = $(".ed-probs code", body);
     ED.gutter = $(".ed-gutter-code", body);
     ta.value = t.text;
+    if (t.saved == null && !t.dirty) t.saved = t.text;  // what's on disk, so undoing back to it clears the dot
+    histInit(t);
     const cs = getComputedStyle(ta);
     ED.lineH = parseFloat(cs.lineHeight) || 20;
     ED.charW = measureChar(cs) || 7.5;
@@ -869,10 +871,41 @@
     c.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
     return c.measureText("0").width;
   }
+  /* Undo and redo per file. One textarea shows every tab, and loading another file into it wipes the browser's
+     own undo stack, so each tab keeps its own: typing in quick succession is one step, a pause starts another. */
+  function histInit(t) {
+    if (!t.hist) t.hist = { stack: [{ text: t.text, sel: t.sel || 0 }], i: 0, at: 0 };
+  }
+  function histPush(t) {
+    histInit(t);
+    const h = t.hist, now = Date.now(), sel = ED.ta ? ED.ta.selectionStart : 0;
+    if (h.stack[h.i] && h.stack[h.i].text === t.text) return;
+    h.stack = h.stack.slice(0, h.i + 1);
+    if (now - h.at < 700 && h.i > 0 && h.grouping) h.stack[h.i] = { text: t.text, sel };
+    else { h.stack.push({ text: t.text, sel }); h.i++; }
+    h.grouping = true; h.at = now;
+    if (h.stack.length > 300) { h.stack.shift(); h.i--; }
+  }
+  function histGo(dir) {
+    const t = activeTab();
+    if (!t || !ED.ta) return false;
+    histInit(t);
+    const h = t.hist, j = h.i + dir;
+    if (j < 0 || j >= h.stack.length) return true;
+    h.i = j; h.grouping = false;
+    const snap = h.stack[j];
+    t.text = snap.text; ED.ta.value = snap.text;
+    const pos = Math.min(snap.sel, snap.text.length);
+    ED.ta.setSelectionRange(pos, pos);
+    t.dirty = t.saved != null ? t.text !== t.saved : true;
+    renderTabs(); updateHighlight(); updateStatus(); updateGutter();
+    return true;
+  }
   function onInput() {
     const t = activeTab();
     if (!t || !ED.ta || ED.ta.dataset.path !== t.path) return;
     t.text = ED.ta.value;
+    histPush(t);
     if (!t.dirty) { t.dirty = true; t.preview = false; renderTabs(); }
     else if (t.preview) { t.preview = false; renderTabs(); }
     clearTimeout(ED.hlTimer);
@@ -1312,7 +1345,7 @@
     }
     t.mtime = r.mtime;
     t.size = r.size;
-    t.dirty = false;
+    t.dirty = false; t.saved = t.text;
     t.preview = false;
     if (r.formatNote && !ED.formatNoted) {
       ED.formatNoted = true;
@@ -1333,7 +1366,7 @@
     const d = await api("editor_file", { path }).catch(() => null);
     if (!d || d.available === false) { toast("Couldn't reload " + path); return; }
     t.text = d.text; t.mtime = d.mtime; t.eol = d.eol || "LF"; t.encoding = d.encoding || "utf-8";
-    t.dirty = false;
+    t.dirty = false; t.saved = d.text; t.hist = null;  // reloaded from disk: a fresh undo history
     if (r.active === path) { renderActive(); loadProblems(t); loadGit(t); }
     renderTabs();
     toast("Reloaded " + baseName(path));
@@ -1887,6 +1920,12 @@
     const t = activeTab();
     if (!t || !ED.ta) return;
     const ta = ED.ta;
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === "z" || e.key === "Z" || e.key === "y")) {
+      e.preventDefault();
+      histGo(e.key === "y" || e.shiftKey ? 1 : -1);
+      return;
+    }
+    if (e.key === "Enter" || e.key === " " || e.key === "Tab") { const tt = activeTab(); if (tt && tt.hist) tt.hist.grouping = false; }
     if (e.key === "Tab") {
       e.preventDefault();
       const width = t.indent || 2;

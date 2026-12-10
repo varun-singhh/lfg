@@ -1124,3 +1124,51 @@ body.rail .side-help span { display: none; }
 .tg.ulabel { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--blue); }
 .ns-sub { padding: 8px 10px 3px 32px; font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
 body.rail .ns-sub { display: none; }
+
+/* Session tags, in front of the name */
+.ss-lbls { display: inline-flex; gap: 3px; margin-right: 6px; vertical-align: 1px; flex: none; }
+.ss-lbl { font-size: 10.5px; font-weight: 600; line-height: 16px; padding: 0 6px; border-radius: 4px;
+  background: color-mix(in srgb, var(--blue) 15%, transparent); color: var(--blue); white-space: nowrap;
+  max-width: 72px; overflow: hidden; text-overflow: ellipsis; }
+.ss-lbl.more { background: var(--hover); color: var(--muted); }
+.ns-item .ss-lbls { margin-right: 4px; }
+.ss-title .ss-lbls { vertical-align: 4px; margin-right: 8px; }
+.ss-title .ss-lbl { font-size: 12px; line-height: 20px; padding: 0 8px; max-width: none; }
+body.rail .ss-lbls { display: none; }
+
+/* Diff: one line per row, no wrapping gaps; long lines scroll sideways inside their side */
+.ed-diff { font: 12px/18px var(--mono); }
+.ed-diff-row { align-items: stretch; }
+.ed-diff-side { align-items: flex-start; min-height: 18px; }
+.ed-diff-side code { white-space: pre !important; word-break: normal !important; overflow-x: auto; scrollbar-width: none; }
+.ed-diff-side code::-webkit-scrollbar { display: none; }
+.ed-diff-n { line-height: 18px; }
+.ed-diff-row, .ed-diff-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.ed-diff-side code { display: block; min-width: 0; }
+.ed-diff-row, .ed-diff-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.ed-diff-side code { display: block; min-width: 0; }
+
+/* Session menu: one row of plain text options */
+.ss-ctx { min-width: 0; padding: 4px; }
+.ss-ctx-row { display: flex; gap: 2px; }
+.ss-ctx .ss-ctx-row button[role="menuitem"] { width: auto; padding: 5px 10px; border-radius: 6px; font-size: 12.5px;
+  white-space: nowrap; justify-content: center; }
+.ss-ctx-tags { border-top: 1px solid var(--line); margin-top: 4px; padding: 6px 4px 2px; }
+.ss-ctx-tags .ss-lbl { border: 0; cursor: pointer; font-family: inherit; max-width: none; }
+/* rows as flex, not grid: grid was sizing changed rows from their unwrapped width (tall empty gaps) */
+.ed-diff-row { display: flex !important; align-items: stretch; }
+.ed-diff-row > .ed-diff-side { flex: 1 1 0; min-width: 0; }
+/* the app's generic ".empty" (an empty-state box with big padding) must not apply to a diff side with no line */
+.ed-diff-side.empty { padding: 0 14px 0 0 !important; text-align: left; font-size: inherit; color: inherit; }
+
+/* Session tags: the accent colour as their background */
+.ss-lbl { background: var(--blue) !important; color: #fff !important; }
+.ss-lbl.more { background: var(--hover) !important; color: var(--muted) !important; }
+.ss-lbl-in { border: 0; outline: 2px solid color-mix(in srgb, var(--blue) 45%, transparent); outline-offset: 1px;
+  font: 600 10.5px/16px var(--sans); padding: 0 6px; border-radius: 4px; margin-right: 6px; min-width: 4ch; max-width: 18ch; }
+.ss-lbl-in::placeholder { color: rgba(255, 255, 255, .7); }
+.tg.ulabel { background: var(--blue); color: #fff; }
+/* Session menu: a plain vertical list, one option per line */
+.ss-ctx { min-width: 150px; }
+.ss-ctx-row { flex-direction: column; gap: 0; }
+.ss-ctx .ss-ctx-row button[role="menuitem"] { width: 100%; justify-content: flex-start; text-align: left; padding: 7px 12px; font-size: 13px; }
