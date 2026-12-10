@@ -38,6 +38,9 @@
     ["Panels", [
       [`${M}\``, "Terminal"],
       [`${M}\\`, "Collapse or expand the sidebar"],
+      [`${M}S`, "Save the open file (Editor)"],
+      [`${M}F`, "Find in the open file (Editor)"],
+      [`${M}${S}F`, "Search across the project (Editor)"],
       ["Esc", "Close a panel, palette or sheet"],
     ]],
   ];

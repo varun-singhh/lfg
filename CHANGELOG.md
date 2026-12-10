@@ -2,6 +2,14 @@
 
 All notable changes to LFG. The version lives in `plugin/.claude-plugin/plugin.json`.
 
+## 1.2.0 (2026-12-09)
+
+### Added
+- **Editor**, in the sidebar: an Explorer of the repo's files with a filter, files in tabs (single click previews, double click or an edit keeps the tab), editing with line numbers and syntax colouring, and ⌘S to save. **Find and replace** in a file (⌘F, ⌘⌥F) and **search and replace across the project** (⌘⇧F), each with match case, whole word and regex. If a file changed on disk since you opened it, saving asks whether to overwrite or reload. It works offline, only inside the repo, and never writes inside `.git`.
+
+### Fixed
+- **Updates restart LFG on the new version.** After **Update now** (LFG) or **Update and restart** (LFG Desktop), the app restarts itself and opens on the new version; you no longer quit and reopen it. The browser dashboard restarts its server on the same port and reloads the page. Apps from 1.1.x restart without AppleScript, which needed macOS Automation permission and could fail silently.
+
 ## 1.1.1 (2026-12-09)
 
 ### Fixed

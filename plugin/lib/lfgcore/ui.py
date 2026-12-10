@@ -232,6 +232,21 @@ def api(view, q):
     if view == "github":
         from . import ghstar
         return ghstar.view()
+    if view in ("editor_tree", "editor_file", "editor_search"):  # the Editor page's files, inside the repo only
+        from . import editor as E
+        rid = _rid(q)
+        root = dash.repo_root(rid) if rid else None
+        if not root or not os.path.isdir(root):
+            return {"available": False, "why": "LFG doesn't know where this project is on disk"}
+        try:
+            if view == "editor_tree":
+                return E.tree(root)
+            if view == "editor_file":
+                return E.read(root, _arg(q, "path"))
+            return E.search(root, _arg(q, "q"), regex=_arg(q, "regex") == "1", case=_arg(q, "case") == "1",
+                            word=_arg(q, "word") == "1", include=_arg(q, "include"), exclude=_arg(q, "exclude"))
+        except E.Invalid as e:
+            return {"available": False, "why": str(e)}
     if view in ("features", "onboarding"):  # about LFG itself, not a repo: work before any project exists
         from . import onboard as OB
         return OB.view()
@@ -481,6 +496,8 @@ def save(what, body):
         return pr_action(what, body)
     if what.startswith("term_"):
         return term_action(what, body)
+    if what.startswith("editor_"):
+        return editor_action(what, body)
     if what.startswith("conflict_"):
         return conflict_action(what, body)
     if what.startswith("todo_"):
@@ -518,6 +535,11 @@ def save(what, body):
             return CS.check_models()
         except CS.Invalid as e:
             raise S.Invalid(str(e)) from None
+    if what == "engine_restart":
+        if Handler.desktop_token:
+            raise S.Invalid("LFG Desktop restarts the whole app instead")
+        restart_soon()
+        return {"ok": True, "restarting": True}
     if what == "updates_apply":
         from . import updates as UP
         try:
@@ -666,6 +688,25 @@ def term_action(what, body):
             return TM.close(body.get("id"))
     except TM.Invalid as e:
         raise S.Invalid(str(e)) from None
+    raise S.Invalid("unknown action")
+
+
+def editor_action(what, body):
+    """The Editor page: save a file the user is editing, or replace matches in files they picked."""
+    from . import editor as E
+    rid = _rid({"repo": [str(body.get("repo") or "")]})
+    root = dash.repo_root(rid) if rid else None
+    if not root or not os.path.isdir(root):
+        raise S.Invalid("LFG doesn't know where this project is on disk")
+    if what == "editor_save":
+        return E.write(root, str(body.get("path") or ""), body.get("text"),
+                       mtime=body.get("mtime"), force=bool(body.get("force")), create=bool(body.get("create")),
+                       eol=body.get("eol"), encoding=body.get("encoding") or "utf-8")
+    if what == "editor_replace":
+        return E.replace_all(root, str(body.get("q") or ""), str(body.get("replacement") or ""),
+                             regex=bool(body.get("regex")), case=bool(body.get("case")), word=bool(body.get("word")),
+                             include=str(body.get("include") or ""), exclude=str(body.get("exclude") or ""),
+                             paths=body.get("paths") or [])
     raise S.Invalid("unknown action")
 
 
@@ -908,7 +949,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not u.path.startswith("/api/save/"):
             return no(404, "not found")
         size = int(self.headers.get("Content-Length") or 0)
-        limit = MAX_UPLOAD if u.path == "/api/save/sess_upload" else MAX_BODY
+        limit = MAX_UPLOAD if u.path in ("/api/save/sess_upload", "/api/save/editor_save") else MAX_BODY
         if not (self.headers.get("Content-Type") or "").startswith("application/json") or not 0 < size <= limit:
             return no(400, "expected a JSON body")
         try:
@@ -1150,6 +1191,7 @@ def serve(port, open_browser=True, desktop_token=""):
     Handler.desktop_token = str(desktop_token or "")
     srv = Server(("127.0.0.1", port), Handler)
     srv.daemon_threads = True
+    _RESTART["srv"] = srv
     # tool/MCP checks take a few seconds; warm them so the first overview shows every integration
     threading.Thread(target=dash.tools, daemon=True).start()
     from . import notify as N
@@ -1180,3 +1222,26 @@ def serve(port, open_browser=True, desktop_token=""):
         except Exception:
             pass
         restore()
+    if _RESTART["asked"]:
+        _reexec()
+
+
+_RESTART = {"asked": False, "srv": None}
+
+
+def _reexec():
+    """Start this same `lfg ui` again, with the code now installed in ~/.lfg (after Update now). Same port and
+    arguments; no new browser tab, since the page that asked reloads itself."""
+    argv = [sys.executable] + sys.argv
+    if "--no-open" not in argv:
+        argv.append("--no-open")
+    os.execv(sys.executable, argv)
+
+
+def restart_soon(delay=0.4):
+    """Restart the dashboard server: the normal Ctrl-C shutdown (sessions, terminals, keep-awake), then start
+    again. Asked for by the page after an update, never on its own."""
+    _RESTART["asked"] = True
+    srv = _RESTART["srv"]
+    if srv is not None:  # serve_forever returns and the normal shutdown in serve() runs; no signals involved
+        threading.Timer(delay, srv.shutdown).start()

@@ -372,3 +372,34 @@ class DesktopRoutesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RestartTest(unittest.TestCase):
+    def test_relaunch_needs_no_applescript(self):
+        from lfgcore import desktop_install as DI
+        with mock.patch.object(DI, "installed", return_value="/Applications/LFG.app"), \
+                mock.patch.object(DI.sys, "platform", "darwin"), mock.patch.object(DI.subprocess, "Popen") as po:
+            DI.relaunch()
+        script = po.call_args.args[0][2]
+        self.assertNotIn("osascript", script)
+        self.assertIn("open -b dev.lfg.desktop", script)
+
+    def test_browser_restart_reexecs_after_clean_shutdown(self):
+        from lfgcore import ui
+        srv = mock.Mock()
+        self.addCleanup(ui._RESTART.update, asked=False, srv=None)
+        ui._RESTART["srv"] = srv
+        with mock.patch.object(ui.threading, "Timer") as tm:
+            ui.restart_soon()
+        self.assertTrue(ui._RESTART["asked"])
+        self.assertIs(tm.call_args.args[1], srv.shutdown)  # serve() then runs its normal shutdown
+        with mock.patch.object(ui.os, "execv") as ex, mock.patch.object(ui.sys, "argv", ["/x/lfg", "ui"]):
+            ui._reexec()
+        self.assertIn("--no-open", ex.call_args.args[1])
+
+    def test_desktop_engine_refuses_server_restart(self):
+        from lfgcore import ui
+        src = open(ui.__file__).read()
+        self.assertIn('if what == "engine_restart":', src)
+        self.assertIn('"restart_app"', open(os.path.join(os.path.dirname(ui.__file__), "..", "..", "..",
+                                                       "desktop", "src-tauri", "build.rs")).read())

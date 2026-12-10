@@ -29,6 +29,7 @@
     ["code", "Code", "Code map"],
     ["insights", "Insights", "Hotspots and review coach"],
     ["docs", "Docs", "Project docs"],
+    ["editor", "Editor", "Browse, edit and search this repo's files"],
     ["brainpage", "Brain", "Decisions and learnings"],
     ["power", "Memory & Power", "Memory pressure and Keep Awake"],
     ["integrations", "Integrations", "Feature packs and tools"],
