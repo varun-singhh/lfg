@@ -6130,10 +6130,15 @@ function drawSideVersion(u, checking) {
 /* Restart LFG so a finished update takes effect, with no manual quit. LFG Desktop restarts the whole app
    (a fresh engine with the new code; a new app if it was replaced). The browser dashboard restarts its server on
    the same port and this page reloads when it answers again. */
-async function lfgRestart() {
+async function lfgRestart(path) {
   const inv = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
   if (window.__LFG_DESKTOP__ && inv) {
-    try { await inv("restart_app"); return true; } catch (e) { /* an older app: ask the engine to relaunch it */ }
+    // The app quits while this call is in flight, so it normally never answers; give it a moment, then report
+    // success. If the page is still here later, the caller offers the engine's Quit and reopen.
+    try {
+      await Promise.race([inv("restart_app", path ? { path } : {}), new Promise(res => setTimeout(res, 1500))]);
+      return true;
+    } catch (e) { /* an older app: ask the engine to relaunch it */ }
     try { const r = await save("desktop_relaunch", {}); return !!(r && r.ok !== false); } catch (e) { return false; }
   }
   const r = await save("engine_restart", {});

@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -201,10 +202,12 @@ def relaunch():
         raise Invalid("LFG Desktop isn't installed")
     # No AppleScript: "tell application to quit" needs macOS Automation permission and fails silently without it.
     # SIGTERM ends the app; its engine notices its parent is gone and shuts down cleanly on its own.
+    # Open the installed copy by its path: by bundle id, Launch Services may pick another LFG.app (a local build).
     app = "'LFG.app/Contents/MacOS/'"
     script = ("sleep 1; /usr/bin/pkill -TERM -f %s; "
               "for i in $(seq 1 50); do /usr/bin/pgrep -f %s >/dev/null || break; sleep 0.2; done; "
-              "/usr/bin/pkill -KILL -f %s; sleep 0.5; /usr/bin/open -b %s" % (app, app, app, BUNDLE_ID))
+              "/usr/bin/pkill -KILL -f %s; sleep 0.5; /usr/bin/open -n %s"
+              % (app, app, app, shlex.quote(installed())))
     subprocess.Popen(["/bin/sh", "-c", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
     return {"ok": True, "relaunching": True}

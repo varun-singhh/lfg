@@ -120,6 +120,26 @@ class ShareTest(unittest.TestCase):
         self.assertEqual(res["count"], 2)
         self.assertEqual(B.get(gone["id"])["status"], "archived")
 
+    def test_picked_zip_and_folder_import(self):
+        import base64
+        self._shareable()
+        z = S.export_bundle(os.path.join(self.tmp, "picked.zip"), rid="r1", zip_it=True)["path"]
+        d = S.export_bundle(os.path.join(self.tmp, "picked-dir"), rid="r1")["path"]
+        self._fresh_mac()
+        b64 = lambda p: base64.b64encode(open(p, "rb").read()).decode()  # noqa: E731
+        got = S.receive([{"path": "picked.zip", "b64": b64(z)}])["path"]
+        self.assertEqual(S.preview_import(got)["summary"]["add"], 1)
+        files = []
+        for root, _d, names in os.walk(d):
+            for n in names:
+                full = os.path.join(root, n)
+                files.append({"path": "picked-dir/" + os.path.relpath(full, d), "b64": b64(full)})
+        got = S.receive(files)["path"]
+        self.assertEqual(S.preview_import(got)["summary"]["add"], 1)
+        for bad in ([{"path": "../evil", "b64": ""}], [{"path": "x.txt", "b64": "aGk="}], []):
+            with self.assertRaises(S.Invalid):
+                S.receive(bad)
+
     def test_export_into_existing_folder_makes_a_bundle_inside(self):
         self._shareable()
         dest = os.path.join(self.tmp, "Exports")

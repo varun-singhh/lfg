@@ -94,7 +94,10 @@
         <div class="brain-io">
           <button class="btn small" id="br-share-all" data-tip="Accept every item and mark it shareable, so Export includes it">Make all shareable</button>
           <button class="btn small" id="br-export">Export .lfgbrain…</button>
-          <button class="btn small" id="br-import">Import .lfgbrain…</button>
+          <button class="btn small" id="br-import" data-tip="Choose a .lfgbrain zip file">Import .lfgbrain…</button>
+          <button class="btn small" id="br-import-dir" data-tip="Choose an exported .lfgbrain folder">Import folder…</button>
+          <input type="file" id="br-file" accept=".zip,application/zip" hidden>
+          <input type="file" id="br-dir" webkitdirectory hidden>
           <span class="muted small">Manual only. Personal knowledge never leaves the Mac.</span>
         </div>
         <div id="br-list">${items.length ? items.map(itemRow).join("") : empty("No knowledge yet", "Add a decision or let LFG learn from your reviews and runs.")}</div>
@@ -158,23 +161,43 @@
         toast(`Exported ${r.count} item${r.count === 1 ? "" : "s"} to ${r.path}`);
       } catch (e) { toast(e.message || "Export failed"); }
     });
-    $("#br-import", root)?.addEventListener("click", async () => {
-      const path = prompt("Path to a .lfgbrain folder or zip?");
-      if (!path) return;
+    const readB64 = f => new Promise((ok, bad) => {
+      const r = new FileReader();
+      r.onload = () => ok(String(r.result).split(",")[1] || "");
+      r.onerror = () => bad(new Error("Couldn't read " + f.name));
+      r.readAsDataURL(f);
+    });
+    const importPicked = async list => {
+      const files = [...(list || [])];
+      if (!files.length) return;
       try {
+        const payload = [];
+        for (const f of files) payload.push({ path: f.webkitRelativePath || f.name, b64: await readB64(f) });
+        const { path } = await save("desktop_brain_receive", { files: payload });
         const plan = await save("desktop_brain_import_preview", { path });
         if (plan.available === false) return toast(plan.why || "Couldn't read that bundle");
         const s = plan.summary || {};
-        if (!confirm(`Import ${s.add || 0} new, ${s.update || 0} updates, ${s.conflict || 0} conflicts, ${s.duplicate || 0} duplicates?`)) return;
+        if (!(s.add || s.update || s.conflict)) return toast(s.duplicate ? "You already have everything in that bundle" : "That bundle has nothing to import");
+        if (!confirm(`Import ${s.add || 0} new, ${s.update || 0} updated, ${s.conflict || 0} conflicting items?${s.duplicate ? ` (${s.duplicate} you already have are skipped)` : ""}`)) return;
         const r = await save("desktop_brain_import", { path, choices: {} });
-        toast(`Imported ${r.imported || 0} items`);
-        await reload();
+        toast(`Imported ${r.imported || 0} item${r.imported === 1 ? "" : "s"}`);
+        if (typeof refresh === "function") refresh(); else await reload();
       } catch (e) { toast(e.message || "Import failed"); }
-    });
-    $$("[data-brain]", root).forEach(b => b.onclick = async () => {
+    };
+    const fileIn = $("#br-file", root), dirIn = $("#br-dir", root);
+    $("#br-import", root)?.addEventListener("click", () => { fileIn.value = ""; fileIn.click(); });
+    $("#br-import-dir", root)?.addEventListener("click", () => { dirIn.value = ""; dirIn.click(); });
+    fileIn?.addEventListener("change", () => importPicked(fileIn.files));
+    dirIn?.addEventListener("change", () => importPicked(dirIn.files));
+    // One delegated listener: the list is redrawn after every action, so per-button handlers would go dead.
+    if (root.__brainClicks) root.removeEventListener("click", root.__brainClicks);
+    root.__brainClicks = async ev => {
+      const b = ev.target.closest("[data-brain]");
+      if (!b || !root.contains(b) || b.disabled) return;
       const card = b.closest("[data-brain-id]");
       const id = card.dataset.brainId;
       const action = b.dataset.brain;
+      b.disabled = true;
       try {
         if (action === "accept") await save("desktop_brain_accept", { id });
         if (action === "shareable") await save("desktop_brain_accept", { id, scope: "shareable" });
@@ -192,8 +215,12 @@
             toast("Copied to clipboard. Paste it in " + (channel === "teams" ? "Teams" : "Slack"));
           }
         }
-        if (action !== "share") await reload();
-      } catch (e) { toast(e.message || "That didn't work"); }
-    });
+        if (action === "accept") toast("Accepted");
+        if (action === "shareable") toast("Marked shareable");
+        if (action === "archive") toast("Archived");
+        if (action !== "share") { if (typeof refresh === "function") refresh(); else await reload(); }
+      } catch (e) { toast(e.message || "That didn't work"); } finally { b.disabled = false; }
+    };
+    root.addEventListener("click", root.__brainClicks);
   };
 })();
