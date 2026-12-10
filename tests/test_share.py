@@ -140,6 +140,22 @@ class ShareTest(unittest.TestCase):
             with self.assertRaises(S.Invalid):
                 S.receive(bad)
 
+    def test_imports_are_grouped_by_who_sent_them(self):
+        self._shareable()
+        mine = S.export_bundle(os.path.join(self.tmp, "mine"), rid="r1")
+        self.assertEqual(mine["manifest"]["author"], S.me())
+        theirs = S.export_bundle(os.path.join(self.tmp, "theirs"), rid="r1", author="asha@Ashas-Mac")
+        self._fresh_mac()
+        self.assertEqual(S.preview_import(mine["path"])["additions"][0]["imported_from"], "")  # your own: yours
+        S.apply_import(theirs["path"])
+        got = [i for i in B.items(rid="r1")]
+        self.assertEqual([i["imported_from"] for i in got], ["asha@Ashas-Mac"])
+        # Passing it on keeps where it first came from.
+        B.accept(got[0]["id"], scope="shareable")
+        again = S.export_bundle(os.path.join(self.tmp, "again"), rid="r1", author="ravi@Ravis-Mac")
+        self._fresh_mac()
+        self.assertEqual(S.preview_import(again["path"])["additions"][0]["imported_from"], "asha@Ashas-Mac")
+
     def test_export_into_existing_folder_makes_a_bundle_inside(self):
         self._shareable()
         dest = os.path.join(self.tmp, "Exports")

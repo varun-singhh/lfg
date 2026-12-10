@@ -2,6 +2,14 @@
 
 All notable changes to LFG. The version lives in `plugin/.claude-plugin/plugin.json`.
 
+## 1.4.4 (2026-12-10)
+
+### Added
+- **Brain: imported knowledge is grouped by who sent it.** Exports are signed with this Mac's user and computer name (like `varun@Varuns-MacBook`), and the Brain list shows **Yours** first, then a **From …** section for each person. Knowledge passed along keeps where it first came from; your own exports coming back stay yours.
+
+### Fixed
+- **Brain showed only one repo's knowledge when no repo was chosen.** The index followed whichever repo was touched last; with no repo selected it now lists every repo's items.
+
 ## 1.4.3 (2026-12-10)
 
 ### Fixed

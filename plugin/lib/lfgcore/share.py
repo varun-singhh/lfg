@@ -37,6 +37,18 @@ def _write(path, data):
         fh.write(data)
 
 
+def me():
+    """Who this Mac's exports come from: the account name and the computer's name, e.g. "varun@Varuns-MacBook"."""
+    import getpass
+    import socket
+    try:
+        user = getpass.getuser()
+    except Exception:  # no login name in this environment
+        user = "someone"
+    host = (socket.gethostname() or "").split(".")[0]
+    return ("%s@%s" % (user, host) if host else user)[:120]
+
+
 def export_bundle(dest, rid=None, ids=None, include_personal=False, zip_it=False, author=""):
     """Write a .lfgbrain bundle to `dest`. Returns manifest and path."""
     if not dest:
@@ -60,7 +72,7 @@ def export_bundle(dest, rid=None, ids=None, include_personal=False, zip_it=False
         "schema": BUNDLE_SCHEMA,
         "kind": "lfgbrain",
         "created": C.now_iso(),
-        "author": str(author or "")[:120],
+        "author": str(author or me())[:120],
         "repo": rid or "",
         "count": len(items),
         "types": sorted({i["type"] for i in items}),
@@ -197,7 +209,12 @@ def preview_import(path):
         raise Invalid("the bundle has no items")
     current = {i["id"]: i for i in B.items(include_personal=True)}
     additions, updates, conflicts, duplicates = [], [], [], []
+    sender = str(manifest.get("author") or "").strip()[:120] or "someone"
     for incoming in items:
+        # Group imported knowledge by who it came from: an item someone else imported keeps its first origin,
+        # and your own exports coming back are just yours again.
+        origin = incoming.get("imported_from") or sender
+        incoming["imported_from"] = "" if origin == me() else origin
         if incoming["scope"] == "personal":
             incoming["scope"] = "repository"  # imported personal becomes private local, never exported
         if B.scan_secrets(incoming["statement"] + " " + incoming["rationale"]):
