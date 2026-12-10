@@ -1332,6 +1332,8 @@ def main(argv=None):
         port = a.port or C.config()["ui"]["port"]
         if a.unlock:
             return 0 if ui.open_editor(port) else 1
+        if a.desktop:
+            C.fix_path(login_shell=True)  # started by LFG Desktop from Finder: use the PATH Terminal would have
         token = os.environ.get("LFG_DESKTOP_TOKEN", "") if a.desktop else ""
         if a.desktop and not token:
             C.die("LFG_DESKTOP_TOKEN is required for the desktop engine", 2)

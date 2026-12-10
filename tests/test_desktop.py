@@ -450,3 +450,20 @@ class SessionMetaTest(unittest.TestCase):
             self.assertNotIn(sid, ui._sess_meta())  # nothing left: forgotten
             with self.assertRaises(ui.S.Invalid):
                 ui._sess_meta_set({"id": "../etc/passwd", "pinned": True})
+
+
+class FinderPathTest(unittest.TestCase):
+    def test_tools_are_found_with_finders_bare_path(self):
+        from lfgcore import common as C
+        tool_dir = tempfile.mkdtemp(prefix="lfg-tools-")
+        self.addCleanup(shutil.rmtree, tool_dir, True)
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}), mock.patch.object(C, "TOOL_DIRS", (tool_dir,)):
+            p = C.fix_path(login_shell=False)
+            self.assertEqual(p.split(os.pathsep), ["/usr/bin", "/bin", tool_dir])
+            self.assertEqual(C.fix_path(login_shell=False), p)  # idempotent
+
+    def test_login_shell_path_is_added(self):
+        from lfgcore import common as C
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin"}), mock.patch.object(C, "TOOL_DIRS", ()), \
+                mock.patch.object(C, "_login_shell_path", return_value="/opt/x/bin:/usr/bin"):
+            self.assertEqual(C.fix_path(login_shell=True), "/usr/bin:/opt/x/bin")

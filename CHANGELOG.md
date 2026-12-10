@@ -8,6 +8,8 @@ All notable changes to LFG. The version lives in `plugin/.claude-plugin/plugin.j
 - **Undo works after switching files.** Each open file keeps its own undo and redo history (⌘Z, ⌘⇧Z), so going to another file and back no longer loses it. Undoing back to the saved text clears the unsaved dot.
 - **The diff in Changes had big gaps between lines.** A general "empty state" style was being applied to the blank side of added and removed lines; every row is one line tall again, and long lines scroll sideways instead of wrapping.
 
+- **LFG Desktop said the GitHub CLI wasn't installed when it was.** Apps opened from Finder get macOS's bare PATH, without Homebrew. The engine now uses your login shell's PATH (what Terminal sees) plus the usual tool folders, so `gh`, `node`, `uv` and the rest are found.
+
 ### Changed
 - Session tags show **in front of the session's name**, on your accent colour. **Tag** opens a tag-shaped box right there: type and press Enter.
 - The session menu is one row of plain options: **Pin · Tag · Edit · Delete**.

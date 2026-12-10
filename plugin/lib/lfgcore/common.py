@@ -10,6 +10,42 @@ import sys
 AUTHOR = "Varun Singh"
 
 HOME = os.path.expanduser("~")
+
+
+# ---------------------------------------------------------------- PATH for apps started from Finder
+# LFG Desktop is opened from Finder or the Dock, which give it macOS's bare PATH (/usr/bin:/bin:...), without
+# Homebrew or anything your shell adds, so `gh`, `node`, `uv`... looked "not installed". Add the usual tool
+# folders that exist; in LFG Desktop, also ask your login shell for its PATH once (what Terminal would see).
+TOOL_DIRS = ("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin",
+             os.path.join(HOME, ".local", "bin"), os.path.join(HOME, ".cargo", "bin"), os.path.join(HOME, "bin"))
+
+
+def _login_shell_path(timeout=4):
+    import subprocess
+    shell = os.environ.get("SHELL") or "/bin/zsh"
+    if not os.path.isabs(shell) or not os.access(shell, os.X_OK):
+        return ""
+    try:
+        cp = subprocess.run([shell, "-ilc", 'printf "__LFG_PATH__%s" "$PATH"'], capture_output=True, text=True,
+                            timeout=timeout, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    out = cp.stdout or ""
+    return out.rsplit("__LFG_PATH__", 1)[1].strip() if "__LFG_PATH__" in out else ""
+
+
+def fix_path(login_shell=False):
+    """Put the user's tool folders on PATH (idempotent). Returns the PATH in use."""
+    parts = [x for x in os.environ.get("PATH", "").split(os.pathsep) if x]
+    extra = _login_shell_path().split(os.pathsep) if login_shell else []
+    for d in list(extra) + [d for d in TOOL_DIRS if os.path.isdir(d)]:
+        if d and d not in parts:
+            parts.append(d)
+    os.environ["PATH"] = os.pathsep.join(parts)
+    return os.environ["PATH"]
+
+
+fix_path(login_shell=False)  # cheap: only folders that exist
 LFG_HOME = os.environ.get("LFG_HOME") or os.path.join(HOME, ".lfg")
 # The plugin this code runs from (plugin/lib/lfgcore -> plugin) and the folder around it, which holds docs/ and
 # CONTRACT.md: the source checkout, or ~/.lfg after install.
