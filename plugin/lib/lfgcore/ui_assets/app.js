@@ -4795,7 +4795,7 @@ function navSessions(active) {
   const live = rest.filter(x => ssLive(x.state)).slice(0, 5), recent = rest.filter(x => !ssLive(x.state)).slice(0, Math.max(0, 5 - live.length));
   const dot = st => st === "needs-you" ? '<span class="ns-dot warn" title="Needs you"></span>' : ssLive(st) ? `<span class="ns-dot${st === "idle" ? "" : " on"}" title="${st === "idle" ? "Waiting for you" : "Working"}"></span>` : "";
   const when = t => { const m = (Date.now() - new Date(t || 0)) / 6e4; return m < 60 ? `${Math.max(1, Math.round(m))}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`; };
-  const row = x => `<a class="ns-item${x.id === cur ? " on" : ""}" href="#sessions/${esc(x.id)}" title="${esc(x.title)}">${dot(x.state)}<span class="ns-t" data-ss-name>${esc(x.title)}</span>${ssNavWt(x)}<span class="ns-w">${ssLive(x.state) ? "" : when(x.updated)}</span><button class="ss-dots" data-ss-menu="${esc(x.id)}" title="Pin, tag, rename or delete" aria-label="More for ${esc(x.title)}">⋮</button></a>`;
+  const row = x => `<a class="ns-item${x.id === cur ? " on" : ""}" href="#sessions/${esc(x.id)}" title="${esc(x.title)}">${dot(x.state)}${ssLabels(x)}<span class="ns-t" data-ss-name>${esc(x.title)}</span>${ssNavWt(x)}<span class="ns-w">${ssLive(x.state) ? "" : when(x.updated)}</span><button class="ss-dots" data-ss-menu="${esc(x.id)}" title="Pin, tag, rename or delete" aria-label="More for ${esc(x.title)}">⋮</button></a>`;
   return `<div class="ns${open ? " open" : ""}"><div class="ns-head"><a class="${active === "sessions" && !cur ? "on" : ""}" href="#sessions" title="Studio: Claude Code sessions, here">${icon("sessions")}<span>Studio</span>${live.length ? `<span class="ns-n${live.some(x => x.state === "needs-you") ? " warn" : ""}">${live.length}</span>` : ""}</a>
     <button class="ns-btn" data-ns-new title="New session" aria-label="New session">+</button><button class="ns-btn ns-tog" data-ns-toggle aria-expanded="${open}" aria-label="Show Studio sessions">${icon("chev")}</button></div>
     <div class="ns-body">${pinned.length ? `<div class="ns-sub">Pinned</div>${pinned.map(row).join("")}<div class="ns-sub">Recent</div>` : ""}${live.map(row).join("")}${recent.map(row).join("")}${side.length ? `<a class="ns-all ns-side" href="#sessions/all" data-ss-side title="Conversations from Ask LFG and Fix with LFG">Side chats <span class="muted">${side.length}</span></a>` : ""}${list.length ? `<a class="ns-all${cur === "all" ? " on" : ""}" href="#sessions/all">All sessions</a>` : '<span class="ns-empty">No sessions yet</span>'}</div></div>`;
@@ -4862,6 +4862,13 @@ document.addEventListener("click", async e => {
   if (await ssDelete(ids, ids.length + " side chats")) route({ soft: true });
 });
 /* A session's menu, from the ⋮ that shows on hover or a right-click on its row: Pin, Add tag, Rename, Delete. */
+/* Your tags, shown in front of a session's name (the first two in tight rows, then +n). */
+function ssLabels(x) {
+  const l = (x && x.labels) || [];
+  if (!l.length) return "";
+  const shown = l.slice(0, 2).map(t => `<span class="ss-lbl" title="Tag">${esc(t)}</span>`).join("");
+  return `<span class="ss-lbls">${shown}${l.length > 2 ? `<span class="ss-lbl more" title="${esc(l.slice(2).join(", "))}">+${l.length - 2}</span>` : ""}</span>`;
+}
 function ssFind(id) { return (state.navSess || []).find(x => x.id === id) || (state.ssAllList || []).find(x => x.id === id); }
 async function ssMeta(id, patch) {
   const r = await save("session_meta", Object.assign({ id }, patch));
@@ -4870,16 +4877,34 @@ async function ssMeta(id, patch) {
   await loadNavSessions();
   if ((location.hash.slice(1) || "").startsWith("sessions")) route({ soft: true });
 }
+/* Tag a session in place: a tag-shaped box appears in front of its name; Enter adds it, Esc cancels. */
+function ssTagInPlace(id, s, row) {
+  const name = row && row.querySelector("[data-ss-name]");
+  const add = t => { t = (t || "").trim(); if (t) ssMeta(id, { labels: (s.labels || []).concat(t.split(",").map(v => v.trim()).filter(Boolean)) }); };
+  if (!name) { add(prompt("Tag this session:", "")); return; }
+  row.querySelector(".ss-lbl-in")?.remove();
+  const box = document.createElement("input");
+  box.className = "ss-lbl ss-lbl-in"; box.placeholder = "tag"; box.maxLength = 24; box.setAttribute("aria-label", "New tag");
+  name.before(box);
+  const size = () => { box.style.width = Math.max(4, box.value.length + 1) + "ch"; };
+  size(); box.focus();
+  let done = false;
+  const end = save => { if (done) return; done = true; const v = box.value; box.remove(); if (save) add(v); };
+  box.oninput = size;
+  box.onkeydown = e => { e.stopPropagation(); if (e.key === "Enter") { e.preventDefault(); end(true); } if (e.key === "Escape") { e.preventDefault(); end(false); } };
+  box.onblur = () => end(true);
+  box.onclick = e => { e.preventDefault(); e.stopPropagation(); };  // inside a link: don't open the session
+}
 function ssMenu(id, x, y, anchorRow) {
   document.querySelector(".ss-ctx")?.remove();
   const s = ssFind(id) || { id, title: "", labels: [] };
   const m = document.createElement("div");
   m.className = "ss-ctx nav-ctx"; m.setAttribute("role", "menu");
-  m.innerHTML = `<button role="menuitem" data-a="pin">${icon("pin")}${s.pinned ? "Unpin" : "Pin"}</button>
-    <button role="menuitem" data-a="tag">${icon("tag")}Add tag…</button>
-    ${(s.labels || []).length ? `<div class="ss-ctx-tags">${s.labels.map(l => `<button class="tg ulabel" data-a="untag" data-l="${esc(l)}" title="Remove this tag">#${esc(l)} ×</button>`).join("")}</div>` : ""}
-    <button role="menuitem" data-a="rename">${icon("docs")}Rename</button>
-    ${ssLive(s.state) ? "" : `<hr><button role="menuitem" class="danger" data-a="delete">${icon("trash")}Delete</button>`}`;
+  m.innerHTML = `<div class="ss-ctx-row"><button role="menuitem" data-a="pin">${s.pinned ? "Unpin" : "Pin"}</button>
+    <button role="menuitem" data-a="tag">Tag</button>
+    <button role="menuitem" data-a="rename">Edit</button>
+    ${ssLive(s.state) ? "" : `<button role="menuitem" class="danger" data-a="delete">Delete</button>`}</div>
+    ${(s.labels || []).length ? `<div class="ss-ctx-tags">${s.labels.map(l => `<button class="ss-lbl" data-a="untag" data-l="${esc(l)}" title="Remove this tag">${esc(l)} ×</button>`).join("")}</div>` : ""}`;
   document.body.appendChild(m);
   const w = m.offsetWidth, h = m.offsetHeight;
   m.style.left = Math.max(8, Math.min(x, innerWidth - w - 8)) + "px";
@@ -4894,11 +4919,7 @@ function ssMenu(id, x, y, anchorRow) {
     e.preventDefault(); e.stopPropagation();
     const a = b.dataset.a; close();
     if (a === "pin") return ssMeta(id, { pinned: !s.pinned });
-    if (a === "tag") {
-      const t = prompt("Tag this session (e.g. auth, bug, idea):", "");
-      if (t && t.trim()) return ssMeta(id, { labels: (s.labels || []).concat(t.split(",").map(v => v.trim()).filter(Boolean)) });
-      return;
-    }
+    if (a === "tag") return ssTagInPlace(id, s, anchorRow);
     if (a === "untag") return ssMeta(id, { labels: (s.labels || []).filter(l => l !== b.dataset.l) });
     if (a === "rename") {
       const name = anchorRow && anchorRow.querySelector("[data-ss-name]");
@@ -5141,7 +5162,6 @@ function ssTagList(x, full) {  // full: the session's own header, where tags can
   if (x.pr) out.push(link(x.pr.state === "MERGED" ? "merged" : x.pr.state === "CLOSED" ? "bad" : "on", x.pr.url, `PR #${x.pr.number}${x.pr.state === "MERGED" ? " · merged" : x.pr.state === "CLOSED" ? " · closed" : ""}`, "Pull request for this branch"));
   (x.issues || []).forEach(k => out.push(link("", state.linearWs ? `https://linear.app/${state.linearWs}/issue/${k}` : "", esc(k), "Linear issue")));
   if (x.pinned && full) out.push(`<span class="tg on" title="Pinned">Pinned</span>`);
-  (x.labels || []).forEach(l => out.push(`<span class="tg ulabel" title="Your tag">#${esc(l)}</span>`));
   if (x.branch && x.branch !== "HEAD") out.push(`<span class="brtag" title="Branch">${esc(x.branch)}</span>`);
   (x.skills || []).slice(0, full ? 6 : 2).forEach(k => out.push(`<span class="tg sk">/${esc(k.replace(/^\//, ""))}</span>`));
   const files = Array.isArray(x.files) ? x.files.length : x.files;
@@ -5177,7 +5197,7 @@ function ssAll(list) {
   const del = s => ssLive(s.state) ? "" : `<button class="ss-ren ss-del" data-ss-del="${esc(s.id)}" title="Delete this session" aria-label="Delete ${esc(s.title)}">${icon("trash")}</button>`;
   const box = s => ssStale(s) ? `<label class="rv-check" title="Select to delete (not used for more than ${SS_STALE_DAYS} days)"><input type="checkbox" data-ss-pick="${esc(s.id)}"></label>` : `<span class="rv-check ss-nopick" title="Used in the last ${SS_STALE_DAYS} days"></span>`;
   const row = s => `${old.length ? `<div class="ss-pickrow">${box(s)}` : ""}<a class="ss-row" href="#sessions/${esc(s.id)}" data-title="${esc((s.title + " " + (s.branch || "") + " " + (s.skills || []).join(" ") + " " + (s.issues || []).join(" ")).toLowerCase())}">
-      <span class="grow"><span class="ss-row-t"><span data-ss-name>${esc(s.title)}</span><button class="ss-dots" data-ss-menu="${esc(s.id)}" title="Pin, tag, rename or delete" aria-label="More for ${esc(s.title)}">⋮</button></span><span class="ss-tags">${ssTagList(s)}</span></span>
+      <span class="grow"><span class="ss-row-t">${ssLabels(s)}<span data-ss-name>${esc(s.title)}</span><button class="ss-dots" data-ss-menu="${esc(s.id)}" title="Pin, tag, rename or delete" aria-label="More for ${esc(s.title)}">⋮</button></span><span class="ss-tags">${ssTagList(s)}</span></span>
       <span class="ss-row-m"><span>${ago(s.updated)}</span>${s.cost ? `<span class="ss-row-c">${money(s.cost)}</span>` : ""}</span></a>${old.length ? "</div>" : ""}`;
   const chip = (k, l, n) => `<button class="pill${f === k ? " on" : ""}" data-ss-filter="${k}">${l} <span class="muted">${n}</span></button>`;
   return `<section class="ss-allbox"><div class="ss-all-h"><h1>All sessions</h1><a class="btn primary small" href="#sessions" data-ss-newbtn>New session</a><input type="search" id="ss-find" placeholder="Search by title, branch, skill or issue" autocomplete="off">
@@ -5421,7 +5441,7 @@ function ssConv(d) {
 }
 function ssHead(d) {
   const model = String(d.model || "").replace(/^claude-/, "").replace(/-(\d)-(\d)$/, " $1.$2").replace(/^./, c => c.toUpperCase());
-  return `<div class="grow"><h1 class="ss-title" title="Click to rename" data-ss-rename>${esc(d.title)}</h1>
+  return `<div class="grow"><h1 class="ss-title" title="Click to rename" data-ss-rename>${ssLabels(d)}${esc(d.title)}</h1>
       <div class="ss-tags">${ssTagList(d, true)}${model ? `<span class="tg">${esc(model)}</span>` : ""}${d.via === "headroom" ? '<span class="tg on">via Headroom</span>' : ""}</div></div>
     <div class="ss-head-a">${ssLive(d.state) ? ssCtxHtml((state.ssCtx || {})[d.id]) : ""}${d.cost ? `<span class="ss-cost" title="What this session has cost so far">${money(d.cost)}</span>` : ""}${ssLive(d.state) ? `<button class="btn small" data-ss-end title="End the Claude Code process; you can continue the session later">End</button>` : ""}
       <button class="icon-btn ss-more" data-ss-more aria-haspopup="menu" aria-expanded="false" title="More">${icon("more")}</button>
