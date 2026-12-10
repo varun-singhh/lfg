@@ -103,15 +103,20 @@ class ShareTest(unittest.TestCase):
         with self.assertRaises(S.Invalid):
             S.card(item["id"])
 
-    def test_export_refuses_nonempty_folder(self):
+    def test_export_into_existing_folder_makes_a_bundle_inside(self):
         self._shareable()
-        dest = os.path.join(self.tmp, "bundle")
+        dest = os.path.join(self.tmp, "Exports")
         os.makedirs(dest)
         with open(os.path.join(dest, "x"), "w") as fh:
             fh.write("x")
-        with self.assertRaises(S.Invalid):
-            S.export_bundle(dest, rid="r1")
-
+        res = S.export_bundle(dest, rid="r1")
+        self.assertEqual(os.path.dirname(res["path"]), dest)
+        self.assertTrue(res["path"].endswith(".lfgbrain"))
+        self.assertTrue(os.path.isfile(os.path.join(res["path"], "manifest.json")))
+        with open(os.path.join(dest, "x")) as fh:
+            self.assertEqual(fh.read(), "x")
+        z = S.export_bundle(dest, rid="r1", zip_it=True)
+        self.assertTrue(z["path"].endswith(".lfgbrain.zip") and os.path.isfile(z["path"]))
 
 if __name__ == "__main__":
     unittest.main()
