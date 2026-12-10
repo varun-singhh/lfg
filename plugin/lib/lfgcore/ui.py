@@ -438,9 +438,11 @@ def save(what, body):
             if what == "desktop_share":
                 from .integrations import manager as IM
                 return IM.share_item(body.get("id"), body.get("channel") or "slack")
-            if what in ("desktop_install", "desktop_install_open"):
+            if what in ("desktop_install", "desktop_install_open", "desktop_relaunch"):
                 from . import desktop_install as DI
                 try:
+                    if what == "desktop_relaunch":
+                        return DI.relaunch()
                     return DI.install(bool(body.get("confirmed"))) if what == "desktop_install" else DI.open_app()
                 except DI.Invalid as e:
                     raise D.Invalid(str(e)) from None

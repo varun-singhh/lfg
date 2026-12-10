@@ -85,14 +85,24 @@ def latest(fresh=False):
     return rel
 
 
+def _vt(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v or "0")[:3]) + (0, 0, 0)[len(re.findall(r"\d+", v or "0")[:3]):]
+
+
+def newer(a, b):
+    """Is version a newer than b (semantic versions, missing parts count as 0)."""
+    return bool(a) and _vt(a) > _vt(b)
+
+
 def offer(fresh=False):
     """What the dashboard shows: is there an app to install, or one already installed."""
     if sys.platform != "darwin":
         return {"available": False, "why": "LFG Desktop is for macOS"}
     path = installed()
     rel = latest(fresh)
+    have = _installed_version(path) if path else ""
     return {"available": bool(rel), "release": rel, "installed": bool(path), "path": path,
-            "installed_version": _installed_version(path) if path else "",
+            "installed_version": have, "update_available": bool(path) and newer(rel.get("version"), have),
             "job": dict(_JOB)}
 
 
@@ -126,8 +136,10 @@ def _install(rel):
             src = next(iter(glob.glob(os.path.join(mount, "*.app"))), "")
             if not src:
                 raise Invalid("the disk image has no app in it")
+            current = installed()  # an update replaces the app where it already is
             writable = os.access("/Applications", os.W_OK)
-            target_dir = "/Applications" if writable else os.path.expanduser("~/Applications")
+            target_dir = os.path.dirname(current) if current else \
+                "/Applications" if writable else os.path.expanduser("~/Applications")
             os.makedirs(target_dir, exist_ok=True)
             target = os.path.join(target_dir, APP)
             staging = target + ".installing"
@@ -174,3 +186,19 @@ def open_app():
     subprocess.Popen(["/usr/bin/open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
     return {"ok": True, "opened": path}
+
+
+BUNDLE_ID = "dev.lfg.desktop"
+
+
+def relaunch():
+    """After an update: quit LFG Desktop the normal way (it stops this engine cleanly) and open the new one. Runs
+    detached, in its own session, so it outlives the engine that started it."""
+    if sys.platform != "darwin" or not installed():
+        raise Invalid("LFG Desktop isn't installed")
+    script = ("sleep 1; /usr/bin/osascript -e 'tell application id \"%s\" to quit'; "
+              "for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -f 'LFG.app/Contents/MacOS' >/dev/null || break; sleep 1; done; "
+              "/usr/bin/open -b %s" % (BUNDLE_ID, BUNDLE_ID))
+    subprocess.Popen(["/bin/sh", "-c", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    return {"ok": True, "relaunching": True}

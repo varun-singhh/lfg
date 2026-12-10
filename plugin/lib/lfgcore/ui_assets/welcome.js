@@ -110,8 +110,60 @@
     });
   }
 
+  /* ---------------------------------------------------------------- desktop: a newer LFG Desktop */
+  /* Inside the app (main window only): when a newer LFG Desktop is out, one click installs it in place and
+     restarts the app. Checked at launch and every few hours; "Later" hides it until the next version. */
+  async function appUpdate() {
+    if ((window.__LFG_DESKTOP_WORKSPACE__ || {}).repo || document.querySelector(".dk-offer")) return;
+    let o;
+    try { o = await window.api("desktop_offer"); } catch (e) { return; }
+    const rel = (o && o.release) || {};
+    if (!o || !o.update_available || !rel.version) return;
+    const key = "lfg.desktop.update." + rel.version;
+    if (get(key) === "later") return;
+    const card = document.createElement("aside");
+    card.className = "dk-offer";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-label", "LFG Desktop update");
+    const draw = (title, sub, body, actions) => {
+      card.innerHTML = `<button class="dk-x" data-dk="later" aria-label="Later">×</button>
+        <div class="dk-head">${logo()}<div><b>${title}</b><span>${sub}</span></div></div>${body}<div class="dk-actions">${actions}</div>`;
+    };
+    draw(`LFG Desktop ${esc(rel.version)} is available`, `You have ${esc(o.installed_version || "an older version")}`,
+      `<p class="dk-note">Installs in place and restarts LFG. Your sessions and settings stay as they are.${rel.notes_url ? ` <a href="${esc(rel.notes_url)}" target="_blank" rel="noopener">What's new</a>` : ""}</p>`,
+      `<button class="btn small" data-dk="later">Later</button><button class="btn small primary" data-dk="update">Update and restart</button>`);
+    document.body.append(card);
+    const poll = async () => {
+      let s; try { s = await window.api("desktop_offer"); } catch (e) { return setTimeout(poll, 1500); }
+      const j = s.job || {};
+      if (j.status === "running") { draw("Updating LFG Desktop", `Version ${esc(rel.version)}`, `<div class="dk-progress"><span class="spin"></span>${esc(j.step || "Updating…")}</div>`, ""); return setTimeout(poll, 1000); }
+      if (j.status === "done") {
+        draw("Restarting LFG…", `Version ${esc(rel.version)} is installed`, `<p class="dk-note">LFG closes and opens again in a few seconds.</p>`, "");
+        try { await window.save("desktop_relaunch", {}); } catch (e) { /* the engine is going away */ }
+        return;
+      }
+      if (j.status === "error") draw("It didn't update", "LFG Desktop is unchanged.", `<p class="dk-note bad">${esc(j.error || "Unknown error.")}</p>`,
+        `<button class="btn small" data-dk="later">Close</button><button class="btn small primary" data-dk="update">Try again</button>`);
+    };
+    card.addEventListener("click", async e => {
+      const b = e.target.closest("[data-dk]"); if (!b) return;
+      if (b.dataset.dk === "later") { set(key, "later"); card.remove(); return; }
+      if (b.dataset.dk === "update") {
+        b.disabled = true;
+        const r = await window.save("desktop_install", { confirmed: true });  // the click is the consent
+        if (r && r.ok === false) { draw("It didn't start", "", `<p class="dk-note bad">${esc(r.why || "Unknown error.")}</p>`, `<button class="btn small" data-dk="later">Close</button>`); return; }
+        poll();
+      }
+    });
+  }
+
   function start() {
-    if (desktop) return setTimeout(welcome, 700);
+    if (desktop) {
+      setTimeout(welcome, 700);
+      setTimeout(appUpdate, 5000);
+      setInterval(appUpdate, 6 * 3600 * 1000);
+      return;
+    }
     if (mac) setTimeout(offer, 1200);  // first thing, before tours or promos
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();

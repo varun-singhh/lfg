@@ -202,8 +202,14 @@ def _memory_status():
     """Cheap tray snapshot: pressure, trend, a one-shot alert, and the recent memory-used series for the menu's
     sparkline. No process scan: that is only for the Memory & Power page."""
     snap = memory_snapshot(limit=0, processes=False)
+    total = snap["total"] or 0
+    high = total and snap["used"] / total >= HIGH_MEMORY
+    top = None
+    if high and _MEMORY["alerted"] != "high":  # name the biggest app only when the notification is about to fire
+        procs = [p for p in _processes(limit=3) if p["group"] != "lfg"]
+        top = procs[0] if procs else None
     with _LOCK:
-        alert = _tray_alert_locked(snap["level"])
+        alert = _tray_alert_locked(snap["level"], snap["used"], total, top)
     total = snap["total"] or 1
     series = [round(min(1.0, (h.get("used") or max(0, total - h["free"])) / total), 3) for h in snap["history"][-60:]]
     return {"level": snap["level"], "trend": snap["trend"], "alert": alert, "free": snap["free"],
@@ -589,16 +595,32 @@ def _display_alert(level):
     return None
 
 
-def _tray_alert_locked(level):
-    """A one-shot alert for the tray: warn once when pressure climbs, and re-arm at normal."""
-    rank = {"normal": 0, "warning": 1, "critical": 2}
-    if level == "normal":
-        _MEMORY["alerted"] = "normal"
+HIGH_MEMORY = 0.90   # the desktop notification fires at 90% of RAM in use
+REARM_MEMORY = 0.85  # and can fire again once use has dropped below 85%
+
+
+def _tray_alert_locked(level, used=0, total=0, top=None):
+    """The one desktop notification for memory: once when use reaches 90% of RAM (or pressure turns critical),
+    then quiet until use falls back under 85% and pressure is normal, so it never nags."""
+    frac = (used / total) if total else 0.0
+    high = frac >= HIGH_MEMORY or level == "critical"
+    if not high:
+        if frac < REARM_MEMORY and level != "critical":
+            _MEMORY["alerted"] = "normal"
         return None
-    if rank[level] <= rank.get(_MEMORY["alerted"], 0):
+    if _MEMORY["alerted"] == "high":
         return None
-    _MEMORY["alerted"] = level
-    return _display_alert(level)
+    _MEMORY["alerted"] = "high"
+    pct = int(round(frac * 100))
+    who = " %s is using the most (%s)." % (top["name"], _gb(top["rss"])) if top else ""
+    return {"level": "critical" if level == "critical" or frac >= .95 else "warning",
+            "title": "Memory is %d%% full" % pct if total else "Memory pressure is critical",
+            "body": "Your Mac is running low on memory.%s Open Memory & Power to choose what to quit; "
+                    "LFG never quits anything on its own." % who}
+
+
+def _gb(n):
+    return "%.1f GB" % (n / 1024 ** 3) if n >= 1024 ** 3 else "%d MB" % (n // 1024 ** 2)
 
 
 def _memory_trend(history):

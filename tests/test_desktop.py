@@ -193,7 +193,7 @@ Pages occupied by compressor:             2000.
         self.assertEqual(third["alert"]["level"], "warning")
         self.assertEqual(fourth["alert"]["level"], "critical")
         # tray alerts are one-shot per level; the page alert remains visible
-        D._MEMORY["alerted"] = "critical"
+        D._MEMORY["alerted"] = "high"
         with mock.patch.object(D, "_memory_level", return_value="critical"), \
                 mock.patch.object(D, "_processes", return_value=[]), \
                 mock.patch.object(D, "_sysctl", return_value=""), \
@@ -292,6 +292,50 @@ class DesktopAuthTest(unittest.TestCase):
             ui._desktop_parent_watch(4242, every=0)
         kill.assert_called_once()
         self.assertEqual(kill.call_args[0][0], os.getpid())
+
+    def test_desktop_memory_notification_at_90_percent_once(self):
+        D._MEMORY["alerted"] = "normal"
+        self.addCleanup(D._MEMORY.update, alerted="normal")
+        G = 1024 ** 3
+        self.assertIsNone(D._tray_alert_locked("warning", 13 * G, 16 * G))       # 81%: pressure alone isn't enough
+        a = D._tray_alert_locked("normal", int(14.5 * G), 16 * G, {"name": "Chrome", "rss": 3 * G})
+        self.assertEqual(a["title"], "Memory is 91% full")
+        self.assertIn("Chrome", a["body"])
+        self.assertIsNone(D._tray_alert_locked("normal", 15 * G, 16 * G))         # still high: no repeat
+        self.assertIsNone(D._tray_alert_locked("normal", int(13.9 * G), 16 * G))  # 87%: not re-armed yet
+        self.assertIsNone(D._tray_alert_locked("normal", 14 * G, 16 * G))
+        self.assertIsNone(D._tray_alert_locked("normal", 12 * G, 16 * G))         # 75%: re-armed
+        self.assertIsNotNone(D._tray_alert_locked("normal", int(14.6 * G), 16 * G))
+        D._MEMORY["alerted"] = "normal"
+        self.assertEqual(D._tray_alert_locked("critical", 0, 0)["title"], "Memory pressure is critical")
+
+
+class DesktopUpdateTest(unittest.TestCase):
+    def test_semver_compare(self):
+        from lfgcore import desktop_install as DI
+        self.assertTrue(DI.newer("1.1.0", "1.0.0"))
+        self.assertTrue(DI.newer("1.10.0", "1.9.3"))
+        self.assertTrue(DI.newer("2", "1.9.9"))
+        self.assertFalse(DI.newer("1.0.0", "1.0.0"))
+        self.assertFalse(DI.newer("1.0.0", "1.0.1"))
+
+    def test_offer_says_when_the_installed_app_is_older(self):
+        from lfgcore import desktop_install as DI
+        rel = {"version": "1.1.0", "dmg_url": "u", "name": "LFG.dmg"}
+        with mock.patch.object(DI, "latest", return_value=rel), mock.patch.object(DI.sys, "platform", "darwin"), \
+                mock.patch.object(DI, "installed", return_value="/Applications/LFG.app"):
+            with mock.patch.object(DI, "_installed_version", return_value="1.0.0"):
+                self.assertTrue(DI.offer()["update_available"])
+            with mock.patch.object(DI, "_installed_version", return_value="1.1.0"):
+                self.assertFalse(DI.offer()["update_available"])
+
+    def test_relaunch_runs_detached(self):
+        from lfgcore import desktop_install as DI
+        with mock.patch.object(DI, "installed", return_value="/Applications/LFG.app"), \
+                mock.patch.object(DI.sys, "platform", "darwin"), mock.patch.object(DI.subprocess, "Popen") as po:
+            self.assertTrue(DI.relaunch()["relaunching"])
+        self.assertTrue(po.call_args.kwargs["start_new_session"])
+        self.assertIn("dev.lfg.desktop", po.call_args.args[0][2])
 
 
 class NotificationAgeTest(unittest.TestCase):
