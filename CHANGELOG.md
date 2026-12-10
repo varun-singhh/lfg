@@ -2,6 +2,20 @@
 
 All notable changes to LFG. The version lives in `plugin/.claude-plugin/plugin.json`.
 
+## 1.4.0 (2026-12-10)
+
+### Added
+- **Comment on code like a GitHub review.** In the Editor's Changes view, click a line number (Shift-click or drag for more) and a comment box opens right under those lines: **Ask LFG** (it only answers) or **Fix with LFG** (in its own worktree). An answer becomes a conversation under the lines: reply back and forth, open it in Studio, or delete it. Conversations come back under their lines when you return.
+- **Side chats** are grouped: the Studio sidebar shows them as one **Side chats** link, and All sessions has a Side chats filter and group with **Delete these**. Each conversation can also be deleted from under its lines and from its session page.
+
+- **Session menu**: hover a session for ⋮, or right-click it: **Pin**, **Add tag**, **Rename**, **Delete**. Pinned sessions get their own **Pinned** group under Studio and at the top of All sessions; your tags show on each session. Pins and tags are kept by LFG, so LFG Desktop and the browser see the same.
+- **A shorter default sidebar**: Studio, Editor, Reviews, Docs, Usage, Memory & Power (Desktop), Integrations and Settings, with everything else under More. **Help** is pinned at the bottom, beside the version. Your saved sidebar starts from this layout once; reorder or hide as before.
+
+### Changed
+- The diff no longer shows Ask and Fix boxes all the time; they appear only for the lines you pick.
+- **Replace all** always asks first and says how many matches in how many files (listing them) it will change.
+- The Explorer has no tab strip on top; the find panel has more room.
+
 ## 1.3.0 (2026-12-10)
 
 ### Added

@@ -1569,16 +1569,18 @@ state.pages = NAV.map(p => p[0]);  // visible nav pages, set from onboarding
 
 /* The sidebar is deliberately small. Every page stays reachable from ⌘K or Settings; the user chooses what sits
    in the sidebar and in what order. "Show all" keeps the old behaviour for people who want it. */
-const DEFAULT_NAV = ["sessions", "work", "editor", "inbox", "review", "docs", "usage", "integrations", "settings", "help"];
-const DESKTOP_NAV = ["sessions", "work", "editor", "inbox", "review", "docs", "usage", "power", "integrations", "settings", "help"];
-const ALL_PAGES = ["sessions", "inbox", "work", "editor", "todos", "runs", "issues", "review", "conflicts", "checks", "code", "insights", "docs", "knowledge", "brainpage", "power", "integrations", "usage", "skills", "settings", "help"];
+const DEFAULT_NAV = ["sessions", "editor", "review", "docs", "usage", "integrations", "settings"];
+const DESKTOP_NAV = ["sessions", "editor", "review", "docs", "usage", "power", "integrations", "settings"];
+const ALL_PAGES = ["sessions", "inbox", "work", "editor", "todos", "runs", "issues", "review", "conflicts", "checks", "code", "insights", "docs", "knowledge", "brainpage", "power", "integrations", "usage", "skills", "settings"];  // Help sits in the sidebar's footer, always
 function sidebarLayout() {
   let raw = null;
   try { raw = JSON.parse(localStorage.getItem("lfg.nav.order") || "null"); } catch (e) { raw = null; }
   const desktop = !!window.__LFG_DESKTOP__;
   const defaults = desktop ? DESKTOP_NAV : DEFAULT_NAV;
-  if (!raw || raw.version !== 1 || !Array.isArray(raw.items)) {
-    return { version: 1, showAll: false, items: defaults.map(k => ({ k, on: true })) };
+  // Layout 2 (LFG 1.4): a shorter default sidebar. Older saved layouts start from it once; then it's yours again.
+  if (!raw || raw.version !== 2 || !Array.isArray(raw.items)) {
+    return { version: 2, showAll: false, items: defaults.map(k => ({ k, on: true }))
+      .concat(ALL_PAGES.filter(k => !defaults.includes(k)).map(k => ({ k, on: false }))) };
   }
   const valid = new Set(ALL_PAGES);
   const seen = new Set();
@@ -1591,7 +1593,7 @@ function sidebarLayout() {
     items.splice(at < 0 ? 1 : at + 1, 0, { k, on: true }); seen.add(k);
   }
   for (const k of ALL_PAGES) if (!seen.has(k)) items.push({ k, on: false });
-  return { version: 1, showAll: !!raw.showAll, items };
+  return { version: 2, showAll: !!raw.showAll, items };
 }
 function saveSidebarLayout(layout) {
   try { localStorage.setItem("lfg.nav.order", JSON.stringify(layout)); } catch (e) { /* ignore */ }
@@ -1599,7 +1601,7 @@ function saveSidebarLayout(layout) {
 }
 function sidebarVisible() {
   const lay = state.navLayout || sidebarLayout();
-  if (lay.showAll) return new Set(NAV.map(p => p[0]).concat(["work", "brainpage", "power"]));
+  if (lay.showAll) return new Set(NAV.map(p => p[0]).filter(k => k !== "help").concat(["work", "brainpage", "power"]));
   return new Set(lay.items.filter(it => it.on).map(it => it.k));
 }
 function sidebarMove(k, dir) {
@@ -4635,6 +4637,8 @@ const ICON = {
   "chevron-down": "M6 9l6 6 6-6",
   "chevron-up": "M6 15l6-6 6 6",
   settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM9 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4z",
+  pin: "M9 4h6l-1 6 3 3H7l3-3-1-6zM12 13v7",
+  tag: "M3 12V4h8l9 9-8 8-9-9zM7.5 7.5h.01",
   help: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9.5 9.5a2.5 2.5 0 1 1 3.4 2.3c-.6.3-.9.8-.9 1.4v.3M12 17h.01",
   panel: "M4 4h16v16H4zM9.5 4v16",
   clip: "M20.5 11.5l-8.3 8.3a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8",
@@ -4777,19 +4781,24 @@ function ssNavWt(x) {
   const w = (x.worktrees || []).find(w => w.exists) || (x.worktree_name ? { name: x.worktree_name } : null);
   return w ? `<span class="ns-wt" title="${w.made ? "Made and works in" : "Works in"} the worktree ${esc(w.name)}">${icon("folder")}${esc(w.name)}</span>` : "";
 }
+/* Side chats: the short conversations started from inside a page (the Editor's Ask LFG and Fix with LFG). They
+   are grouped together, out of the way of your Studio sessions, until you delete them. */
+const ssSide = s => /^(Ask|Fix) · /.test((s && s.title) || "");
 const SS_STALE_DAYS = 7;
 const ssStale = s => !ssLive(s.state) && s.updated && (Date.now() - new Date(s.updated)) / 864e5 > SS_STALE_DAYS;
 function navSessions(active) {
   const open = localStorage.getItem("lfg.nav.sessions") !== "0";
-  const list = (state.navSess || []).filter(x => x.source !== "background");
+  const all = (state.navSess || []).filter(x => x.source !== "background");
+  const side = all.filter(ssSide), list = all.filter(x => !ssSide(x));
   const cur = active === "sessions" ? (location.hash.split("/")[1] || "") : "";  // "" = new, "all" = the list
-  const live = list.filter(x => ssLive(x.state)).slice(0, 5), recent = list.filter(x => !ssLive(x.state)).slice(0, Math.max(0, 5 - live.length));
+  const pinned = list.filter(x => x.pinned), rest = list.filter(x => !x.pinned);
+  const live = rest.filter(x => ssLive(x.state)).slice(0, 5), recent = rest.filter(x => !ssLive(x.state)).slice(0, Math.max(0, 5 - live.length));
   const dot = st => st === "needs-you" ? '<span class="ns-dot warn" title="Needs you"></span>' : ssLive(st) ? `<span class="ns-dot${st === "idle" ? "" : " on"}" title="${st === "idle" ? "Waiting for you" : "Working"}"></span>` : "";
   const when = t => { const m = (Date.now() - new Date(t || 0)) / 6e4; return m < 60 ? `${Math.max(1, Math.round(m))}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`; };
-  const row = x => `<a class="ns-item${x.id === cur ? " on" : ""}" href="#sessions/${esc(x.id)}" title="${esc(x.title)}">${dot(x.state)}<span class="ns-t" data-ss-name>${esc(x.title)}</span>${ssNavWt(x)}<span class="ns-w">${ssLive(x.state) ? "" : when(x.updated)}</span><button class="ss-ren" data-ss-ren="${esc(x.id)}" title="Rename" aria-label="Rename ${esc(x.title)}">✎</button></a>`;
+  const row = x => `<a class="ns-item${x.id === cur ? " on" : ""}" href="#sessions/${esc(x.id)}" title="${esc(x.title)}">${dot(x.state)}<span class="ns-t" data-ss-name>${esc(x.title)}</span>${ssNavWt(x)}<span class="ns-w">${ssLive(x.state) ? "" : when(x.updated)}</span><button class="ss-dots" data-ss-menu="${esc(x.id)}" title="Pin, tag, rename or delete" aria-label="More for ${esc(x.title)}">⋮</button></a>`;
   return `<div class="ns${open ? " open" : ""}"><div class="ns-head"><a class="${active === "sessions" && !cur ? "on" : ""}" href="#sessions" title="Studio: Claude Code sessions, here">${icon("sessions")}<span>Studio</span>${live.length ? `<span class="ns-n${live.some(x => x.state === "needs-you") ? " warn" : ""}">${live.length}</span>` : ""}</a>
     <button class="ns-btn" data-ns-new title="New session" aria-label="New session">+</button><button class="ns-btn ns-tog" data-ns-toggle aria-expanded="${open}" aria-label="Show Studio sessions">${icon("chev")}</button></div>
-    <div class="ns-body">${live.map(row).join("")}${recent.map(row).join("")}${list.length ? `<a class="ns-all${cur === "all" ? " on" : ""}" href="#sessions/all">All sessions</a>` : '<span class="ns-empty">No sessions yet</span>'}</div></div>`;
+    <div class="ns-body">${pinned.length ? `<div class="ns-sub">Pinned</div>${pinned.map(row).join("")}<div class="ns-sub">Recent</div>` : ""}${live.map(row).join("")}${recent.map(row).join("")}${side.length ? `<a class="ns-all ns-side" href="#sessions/all" data-ss-side title="Conversations from Ask LFG and Fix with LFG">Side chats <span class="muted">${side.length}</span></a>` : ""}${list.length ? `<a class="ns-all${cur === "all" ? " on" : ""}" href="#sessions/all">All sessions</a>` : '<span class="ns-empty">No sessions yet</span>'}</div></div>`;
 }
 /* Renaming a session, in place: the name becomes a box (Enter or clicking away saves, Escape cancels). Saved as
    Claude Code's /rename is, so `claude --resume` and the desktop app show the new name too. */
@@ -4843,6 +4852,77 @@ document.addEventListener("click", async e => {
   const row = b.closest("a"), name = row && $("[data-ss-name]", row);
   if (await ssDelete([b.dataset.ssDel], name ? name.textContent.trim() : "")) route({ soft: true });
 }, true);
+document.addEventListener("click", async e => {
+  if (e.target.closest("[data-ss-side]")) { state.ssFilter = "side"; return; }  // the link then routes to the list
+  const b = e.target.closest("[data-ss-delside]");
+  if (!b) return;
+  e.preventDefault();
+  const ids = (state.navSess || []).filter(s => ssSide(s) && !ssLive(s.state)).map(s => s.id);
+  if (!ids.length) return toast("Nothing to delete: these conversations are still running");
+  if (await ssDelete(ids, ids.length + " side chats")) route({ soft: true });
+});
+/* A session's menu, from the ⋮ that shows on hover or a right-click on its row: Pin, Add tag, Rename, Delete. */
+function ssFind(id) { return (state.navSess || []).find(x => x.id === id) || (state.ssAllList || []).find(x => x.id === id); }
+async function ssMeta(id, patch) {
+  const r = await save("session_meta", Object.assign({ id }, patch));
+  if (r && r.ok === false) { toast(r.why || "Not saved"); return; }
+  const s = ssFind(id); if (s) Object.assign(s, patch);
+  await loadNavSessions();
+  if ((location.hash.slice(1) || "").startsWith("sessions")) route({ soft: true });
+}
+function ssMenu(id, x, y, anchorRow) {
+  document.querySelector(".ss-ctx")?.remove();
+  const s = ssFind(id) || { id, title: "", labels: [] };
+  const m = document.createElement("div");
+  m.className = "ss-ctx nav-ctx"; m.setAttribute("role", "menu");
+  m.innerHTML = `<button role="menuitem" data-a="pin">${icon("pin")}${s.pinned ? "Unpin" : "Pin"}</button>
+    <button role="menuitem" data-a="tag">${icon("tag")}Add tag…</button>
+    ${(s.labels || []).length ? `<div class="ss-ctx-tags">${s.labels.map(l => `<button class="tg ulabel" data-a="untag" data-l="${esc(l)}" title="Remove this tag">#${esc(l)} ×</button>`).join("")}</div>` : ""}
+    <button role="menuitem" data-a="rename">${icon("docs")}Rename</button>
+    ${ssLive(s.state) ? "" : `<hr><button role="menuitem" class="danger" data-a="delete">${icon("trash")}Delete</button>`}`;
+  document.body.appendChild(m);
+  const w = m.offsetWidth, h = m.offsetHeight;
+  m.style.left = Math.max(8, Math.min(x, innerWidth - w - 8)) + "px";
+  m.style.top = Math.max(8, Math.min(y, innerHeight - h - 8)) + "px";
+  const close = () => { m.remove(); document.removeEventListener("mousedown", away, true); };
+  const away = e => { if (!m.contains(e.target)) close(); };
+  setTimeout(() => document.addEventListener("mousedown", away, true), 0);
+  m.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+  m.querySelector("button")?.focus();
+  m.addEventListener("click", async e => {
+    const b = e.target.closest("[data-a]"); if (!b) return;
+    e.preventDefault(); e.stopPropagation();
+    const a = b.dataset.a; close();
+    if (a === "pin") return ssMeta(id, { pinned: !s.pinned });
+    if (a === "tag") {
+      const t = prompt("Tag this session (e.g. auth, bug, idea):", "");
+      if (t && t.trim()) return ssMeta(id, { labels: (s.labels || []).concat(t.split(",").map(v => v.trim()).filter(Boolean)) });
+      return;
+    }
+    if (a === "untag") return ssMeta(id, { labels: (s.labels || []).filter(l => l !== b.dataset.l) });
+    if (a === "rename") {
+      const name = anchorRow && anchorRow.querySelector("[data-ss-name]");
+      if (name) return renameInPlace(name, id, s.title || name.textContent.trim());
+      const n = prompt("Rename the session:", s.title || ""); if (n && n.trim()) { const r = await save("sess_rename", { repo: state.repo, id, title: n.trim() }); if (r.ok !== false) { loadNavSessions(); route({ soft: true }); } }
+      return;
+    }
+    if (a === "delete" && await ssDelete([id], s.title)) route({ soft: true });
+  });
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-ss-menu]");
+  if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const r = b.getBoundingClientRect();
+  ssMenu(b.dataset.ssMenu, r.right - 4, r.bottom + 4, b.closest("a"));
+}, true);
+document.addEventListener("contextmenu", e => {
+  const row = e.target.closest(".ns-item, .ss-row");
+  if (!row) return;
+  const b = row.querySelector("[data-ss-menu]"); if (!b) return;
+  e.preventDefault();
+  ssMenu(b.dataset.ssMenu, e.clientX, e.clientY, row);
+});
 async function loadNavSessions() {
   if (!state.repo) return;
   try { const d = await api("sessions"); state.navSess = d.sessions || []; } catch (e) { return; }
@@ -5060,6 +5140,8 @@ function ssTagList(x, full) {  // full: the session's own header, where tags can
   const [st, tone] = SS_STATE[x.state] || ["", ""]; if (st) out.push(`<span class="tg ${tone}">${st}</span>`);
   if (x.pr) out.push(link(x.pr.state === "MERGED" ? "merged" : x.pr.state === "CLOSED" ? "bad" : "on", x.pr.url, `PR #${x.pr.number}${x.pr.state === "MERGED" ? " · merged" : x.pr.state === "CLOSED" ? " · closed" : ""}`, "Pull request for this branch"));
   (x.issues || []).forEach(k => out.push(link("", state.linearWs ? `https://linear.app/${state.linearWs}/issue/${k}` : "", esc(k), "Linear issue")));
+  if (x.pinned && full) out.push(`<span class="tg on" title="Pinned">Pinned</span>`);
+  (x.labels || []).forEach(l => out.push(`<span class="tg ulabel" title="Your tag">#${esc(l)}</span>`));
   if (x.branch && x.branch !== "HEAD") out.push(`<span class="brtag" title="Branch">${esc(x.branch)}</span>`);
   (x.skills || []).slice(0, full ? 6 : 2).forEach(k => out.push(`<span class="tg sk">/${esc(k.replace(/^\//, ""))}</span>`));
   const files = Array.isArray(x.files) ? x.files.length : x.files;
@@ -5087,21 +5169,22 @@ function ssNew(sug) {
 function ssAll(list) {
   const f = state.ssFilter || "mine", all = list.sessions || [];
   const stale = all.filter(ssStale), picking = f === "stale";
-  const pick = picking ? stale : all.filter(s => f === "all" || (f === "background" ? s.source === "background" : s.source !== "background"));
+  const pick = picking ? stale : all.filter(s => f === "all" || (f === "side" ? ssSide(s) : f === "background" ? s.source === "background" : s.source !== "background" && !ssSide(s)));
   const day = t => { const d = (Date.now() - new Date(t || 0)) / 864e5; return d < 1 ? "Today" : d < 7 ? "This week" : d < 31 ? "This month" : "Earlier"; };
   const old = pick.filter(ssStale);  // older than a week: these can be picked and deleted together, in any tab
-  const groups = {}; pick.forEach(s => (groups[ssLive(s.state) ? "Live here" : day(s.updated)] = groups[ssLive(s.state) ? "Live here" : day(s.updated)] || []).push(s));
+  const gOf = s => s.pinned ? "Pinned" : ssSide(s) && f !== "side" ? "Side chats" : ssLive(s.state) ? "Live here" : day(s.updated);
+  const groups = {}; pick.forEach(s => (groups[gOf(s)] = groups[gOf(s)] || []).push(s));
   const del = s => ssLive(s.state) ? "" : `<button class="ss-ren ss-del" data-ss-del="${esc(s.id)}" title="Delete this session" aria-label="Delete ${esc(s.title)}">${icon("trash")}</button>`;
   const box = s => ssStale(s) ? `<label class="rv-check" title="Select to delete (not used for more than ${SS_STALE_DAYS} days)"><input type="checkbox" data-ss-pick="${esc(s.id)}"></label>` : `<span class="rv-check ss-nopick" title="Used in the last ${SS_STALE_DAYS} days"></span>`;
   const row = s => `${old.length ? `<div class="ss-pickrow">${box(s)}` : ""}<a class="ss-row" href="#sessions/${esc(s.id)}" data-title="${esc((s.title + " " + (s.branch || "") + " " + (s.skills || []).join(" ") + " " + (s.issues || []).join(" ")).toLowerCase())}">
-      <span class="grow"><span class="ss-row-t"><span data-ss-name>${esc(s.title)}</span><button class="ss-ren" data-ss-ren="${esc(s.id)}" title="Rename" aria-label="Rename ${esc(s.title)}">✎</button>${del(s)}</span><span class="ss-tags">${ssTagList(s)}</span></span>
+      <span class="grow"><span class="ss-row-t"><span data-ss-name>${esc(s.title)}</span><button class="ss-dots" data-ss-menu="${esc(s.id)}" title="Pin, tag, rename or delete" aria-label="More for ${esc(s.title)}">⋮</button></span><span class="ss-tags">${ssTagList(s)}</span></span>
       <span class="ss-row-m"><span>${ago(s.updated)}</span>${s.cost ? `<span class="ss-row-c">${money(s.cost)}</span>` : ""}</span></a>${old.length ? "</div>" : ""}`;
   const chip = (k, l, n) => `<button class="pill${f === k ? " on" : ""}" data-ss-filter="${k}">${l} <span class="muted">${n}</span></button>`;
   return `<section class="ss-allbox"><div class="ss-all-h"><h1>All sessions</h1><a class="btn primary small" href="#sessions" data-ss-newbtn>New session</a><input type="search" id="ss-find" placeholder="Search by title, branch, skill or issue" autocomplete="off">
-      <span class="seg">${chip("mine", "Yours", all.filter(s => s.source !== "background").length)}${chip("background", "Background", all.filter(s => s.source === "background").length)}${chip("all", "All", all.length)}${stale.length || picking ? chip("stale", "Stale", stale.length) : ""}</span></div>
+      <span class="seg">${chip("mine", "Yours", all.filter(s => s.source !== "background").length)}${chip("background", "Background", all.filter(s => s.source === "background").length)}${all.some(ssSide) ? chip("side", "Side chats", all.filter(ssSide).length) : ""}${chip("all", "All", all.length)}${stale.length || picking ? chip("stale", "Stale", stale.length) : ""}</span></div>
     ${old.length ? `<div class="rv-bulk ss-stalebar"><label class="rv-check"><input type="checkbox" data-ss-all aria-label="Select every session older than a week"></label><span class="muted small">${picking ? `Not touched for more than ${SS_STALE_DAYS} days. Select the ones to delete.` : `${plural(old.length, "session")} here ${old.length === 1 ? "is" : "are"} older than a week: tick them, or the box to select them all, and delete them together.`}</span><span class="grow"></span><button class="btn small danger" data-ss-delsel disabled>${icon("trash")}Delete selected</button></div>`
       : picking ? `<div class="rv-bulk ss-stalebar"><span class="muted small">No session has gone more than ${SS_STALE_DAYS} days without use.</span></div>` : ""}
-    <div class="ss-scrollarea">${picking && !stale.length ? "" : ["Live here", "Today", "This week", "This month", "Earlier"].filter(g => groups[g]).map(g => `<div class="ss-grp">${g}</div><div class="box ss-list">${groups[g].map(row).join("")}</div>`).join("") || empty("No sessions yet", "Start one from New session. Sessions from your terminal and the desktop app show up here too.")}</div></section>`;
+    <div class="ss-scrollarea">${picking && !stale.length ? "" : ["Pinned", "Live here", "Today", "This week", "This month", "Earlier", "Side chats"].filter(g => groups[g]).map(g => `<div class="ss-grp">${g}${g === "Side chats" || f === "side" && g !== "Live here" ? ` <button class="btn tiny danger" data-ss-delside>${icon("trash")}Delete these</button>` : ""}</div><div class="box ss-list">${groups[g].map(row).join("")}</div>`).join("") || empty("No sessions yet", "Start one from New session. Sessions from your terminal and the desktop app show up here too.")}</div></section>`;
 }
 
 function ssComposer(o) {
@@ -6079,9 +6162,21 @@ async function openUpdate() {
   };
 }
 document.addEventListener("click", e => { if (e.target.closest("[data-update-open]")) { e.preventDefault(); openUpdate(); } });
+/* Help, pinned in the sidebar's footer next to the version (not part of the page list). */
+function sideHelp() {
+  const foot = document.querySelector(".side-foot");
+  if (!foot || foot.querySelector(".side-help")) return;
+  const a = document.createElement("a");
+  a.className = "side-help"; a.href = "#help"; a.title = "Help"; a.setAttribute("aria-label", "Help");
+  a.innerHTML = `${icon("help")}<span>Help</span>`;
+  foot.querySelector(".side-ver") ? foot.querySelector(".side-ver").before(a) : foot.append(a);
+  const mark = () => a.classList.toggle("on", (location.hash.slice(1) || "").split("/")[0] === "help");
+  window.addEventListener("hashchange", mark); mark();
+}
 async function sideVersion() { try { drawSideVersion(await api("updates")); } catch (e) { /* offline: leave the name */ } }
 async function init() {
   const brand = $(".brand"); if (brand) brand.innerHTML = logoSvg(20);
+  sideHelp();
   sideVersion();
   api("github").then(g => { state.gh = g; if (g && g.starred) $$("[data-gh-star]").forEach(b => (b.textContent = "★ Starred, thank you")); }).catch(() => {});
   if (location.hash.startsWith("#unlock=")) {  // from `lfg ui`: keep the edit key, drop it from the URL

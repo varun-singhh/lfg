@@ -434,3 +434,19 @@ class PinnedToolsTest(unittest.TestCase):
         self.assertEqual(tools - set(SU.UV_PIN), set())
         for v in SU.UV_PIN.values():
             self.assertRegex(v, r"^\d+\.\d+\.\d+$")
+
+
+class SessionMetaTest(unittest.TestCase):
+    def test_pin_and_tags_are_cleaned_and_kept(self):
+        from lfgcore import ui
+        home = tempfile.mkdtemp(prefix="lfg-meta-")
+        self.addCleanup(shutil.rmtree, home, True)
+        with mock.patch.object(ui.C, "LFG_HOME", home):
+            sid = "11111111-2222-3333-4444-555555555555"
+            r = ui._sess_meta_set({"id": sid, "pinned": True, "labels": ["auth", " Auth", "<b>", "x" * 40]})
+            self.assertEqual(r["labels"], ["auth", "b", "x" * 24])
+            self.assertTrue(ui._sess_meta()[sid]["pinned"])
+            ui._sess_meta_set({"id": sid, "pinned": False, "labels": []})
+            self.assertNotIn(sid, ui._sess_meta())  # nothing left: forgotten
+            with self.assertRaises(ui.S.Invalid):
+                ui._sess_meta_set({"id": "../etc/passwd", "pinned": True})
