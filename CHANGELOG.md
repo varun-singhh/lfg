@@ -2,6 +2,12 @@
 
 All notable changes to LFG. The version lives in `plugin/.claude-plugin/plugin.json`.
 
+## 1.1.1 (2026-12-09)
+
+### Fixed
+- **The menu-bar item now opens over full-screen apps.** The menu is now macOS's own status-item menu, the way native menu-bar apps work, so it opens on every Space without bringing LFG forward first. Its rows still update in place.
+- **New repo tabs open at the end of the tab bar.** Each new tab was inserted right after the main window, which pushed earlier tabs to the end.
+
 ## 1.1.0 (2026-12-09)
 
 ### Added

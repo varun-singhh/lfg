@@ -537,6 +537,7 @@ def _repos_with_graphs():
 # ---------------------------------------------------------------- what's new (printed once after an update)
 
 WHATS_NEW = {
+    "1.1.1": ["The LFG menu-bar item opens over full-screen apps, and new repo tabs open at the end of the tab bar."],
     "1.1.0": ["LFG Desktop now updates itself: when a new version is out, the app offers Update and restart.",
               "Repo tabs keep their own repo, the menu bar works over full-screen apps, and the memory "
               "notification comes at 90% of RAM in use."],
