@@ -77,8 +77,8 @@
       case "overview": return go("inbox");
       case "power": return go("power");
       case "shortcuts": return showSheet();
-      case "back": return history.back();
-      case "forward": return history.forward();
+      case "back": return nav(-1);
+      case "forward": return nav(1);
       case "palette": return window.__lfgCommandPalette ? window.__lfgCommandPalette.open() : undefined;
       case "terminal": return typeof termToggle === "function" ? termToggle() : undefined;
       case "sidebar": return typeof setRail === "function" ? setRail(!document.body.classList.contains("rail")) : undefined;
@@ -96,6 +96,41 @@
         return undefined;
     }
   }
+  /* ⌘[ / ⌘]: inside the Editor, with a file open, they move through the places you've been in your code (the
+     editor's own history); everywhere else, through the pages you've visited. */
+  function nav(dir) {
+    const ed = window.lfgEditor;
+    try {
+      if (ed && ed.active && ed.active() && (dir < 0 ? ed.back() : ed.forward())) return;
+    } catch (e) { /* fall through to page history */ }
+    return dir < 0 ? history.back() : history.forward();
+  }
+
+  /* A quiet reminder in the corner: shown for a few seconds after LFG opens, then a faint ghost until hovered.
+     › tucks it against the right edge as a small tab (remembered); clicking the tab brings it back. */
+  function navHint() {
+    const k = mac ? "⌘" : "Ctrl+";
+    const el = document.createElement("div");
+    el.className = "nav-hint show";
+    el.setAttribute("role", "note");
+    el.innerHTML = `<button type="button" class="nh-x" aria-label="Tuck this hint away" title="Tuck away">›</button>` +
+      `<button type="button" class="nh-k" data-nh="-1" title="Back">${k}[</button><span>Back</span><i></i>` +
+      `<button type="button" class="nh-k" data-nh="1" title="Forward">${k}]</button><span>Forward</span>`;
+    const tuck = on => { el.classList.toggle("tucked", on); try { localStorage.setItem("lfg.navhint.tucked", on ? "1" : ""); } catch (x) { /* ignore */ } };
+    try { if (localStorage.getItem("lfg.navhint.tucked") === "1") el.classList.add("tucked"); } catch (x) { /* ignore */ }
+    document.body.appendChild(el);
+    let t = setTimeout(() => el.classList.remove("show"), 4500);
+    el.addEventListener("click", e => {
+      const b = e.target.closest("[data-nh]");
+      if (el.classList.contains("tucked")) return tuck(false);  // the tab: bring it back
+      if (b) return nav(+b.dataset.nh);
+      if (e.target.closest(".nh-x")) tuck(true);
+    });
+    // after a jump, show it again briefly, so the way back is obvious
+    window.addEventListener("hashchange", () => { if (el.classList.contains("tucked")) return; el.classList.add("show"); clearTimeout(t); t = setTimeout(() => el.classList.remove("show"), 2500); });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", navHint); else navHint();
+
   window.lfgShortcut = run;
   window.addEventListener("lfg-shortcut", e => run(e.detail));
 
@@ -105,7 +140,11 @@
     const typing = e.target && e.target.closest && e.target.closest("input, textarea, select, [contenteditable], .xterm");
     const mod = mac ? e.metaKey : e.ctrlKey;
     if (mod && !e.altKey && e.key === "/") { e.preventDefault(); return showSheet(); }
-    if (desktop) return;
+    if (desktop) return;  // LFG Desktop's menu sends ⌘[ / ⌘] as "back" / "forward"
+    if (mod && !e.altKey && !e.shiftKey && (e.key === "[" || e.key === "]")) {
+      e.preventDefault();
+      return nav(e.key === "[" ? -1 : 1);
+    }
     if (mod && !e.altKey && !e.shiftKey && e.key === ",") { e.preventDefault(); return run("settings"); }
     if (e.altKey && !e.metaKey && !e.ctrlKey && /^Digit[1-9]$/.test(e.code) && !typing) {
       e.preventDefault();

@@ -133,14 +133,161 @@ class EditorTest(unittest.TestCase):
             E.replace_all(self.root, "(hello)", "$2", regex=True, paths=["a.py"])
 
     def test_editor_routes_exist(self):
-        for view in ("editor_tree", "editor_file", "editor_search"):
+        for view in ("editor_tree", "editor_file", "editor_search", "editor_git", "editor_status",
+                     "editor_symbol"):
             d = ui.api(view, {})
             self.assertNotEqual(d.get("why"), "unknown view", view)
-        for action in ("editor_save", "editor_replace"):
+        for action in ("editor_save", "editor_replace", "editor_check", "editor_mkdir", "editor_rename",
+                       "editor_delete", "editor_revert", "editor_ask", "editor_fix_start", "editor_fix_diff",
+                       "editor_fix_apply", "editor_fix_discard", "editor_fix_cleanup"):
             with self.assertRaises(E.Invalid):
                 ui.save(action, {})
         with open(ui.__file__) as fh:
             self.assertIn("def editor_action", fh.read())
+
+
+class EditorDiagnosticsTest(unittest.TestCase):
+    def setUp(self):
+        C.LFG_HOME = _TMP_HOME
+        self.root = tempfile.mkdtemp(prefix="lfg-editor-check-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def test_python_syntax_error_line_and_col(self):
+        r = E.check(self.root, "x.py", "def broken(:\n    pass\n")
+        p = r["problems"][0]
+        self.assertEqual(p["severity"], "error")
+        self.assertEqual((p["line"], p["col"]), (1, 12))
+        self.assertEqual(p["source"], "python")
+        self.assertIn("invalid syntax", p["message"])
+        self.assertEqual(E.check(self.root, "x.py", "def ok():\n    return 1\n")["problems"], [])
+
+    def test_json_error_line_and_col(self):
+        r = E.check(self.root, "x.json", '{"a": 1,\n "b": }\n')
+        p = r["problems"][0]
+        self.assertEqual((p["line"], p["col"]), (2, 7))
+        self.assertEqual(p["source"], "json")
+        self.assertEqual(E.check(self.root, "x.json", '{"a": 1}') ["problems"], [])
+
+    def test_js_syntax_error_when_node_is_installed(self):
+        if not shutil.which("node"):
+            self.skipTest("node isn't installed")
+        r = E.check(self.root, "x.js", "function f( {\n")
+        self.assertTrue(r["problems"])
+        self.assertEqual(r["problems"][0]["source"], "node")
+        self.assertEqual(E.check(self.root, "x.js", "function f() { return 1; }\n")["problems"], [])
+
+
+class EditorGitTest(unittest.TestCase):
+    def setUp(self):
+        C.LFG_HOME = _TMP_HOME
+        self.root = tempfile.mkdtemp(prefix="lfg-editor-gitrepo-")
+        subprocess.run(["git", "init", "-q", "-b", "main", self.root], check=True)
+        subprocess.run(["git", "-C", self.root, "config", "user.email", "t@example.com"], check=True)
+        subprocess.run(["git", "-C", self.root, "config", "user.name", "T"], check=True)
+        write(self.root, "a.py", "def hello():\n    return 1\n")
+        write(self.root, "gone.txt", "delete me\n")
+        subprocess.run(["git", "-C", self.root, "add", "."], check=True)
+        subprocess.run(["git", "-C", self.root, "commit", "-qm", "one"], check=True)
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def test_status_and_diff_parsing(self):
+        write(self.root, "a.py", "def hello():\n    return 2\nnew = 1\n")
+        write(self.root, "new.txt", "hi\n")
+        os.remove(os.path.join(self.root, "gone.txt"))
+        st = E.status(self.root)
+        self.assertEqual(st["branch"], "main")
+        self.assertEqual(st["files"], {"a.py": "M", "new.txt": "U", "gone.txt": "D"})
+        self.assertEqual(st["counts"]["untracked"], 1)
+        self.assertEqual(st["counts"]["adds"], 2)
+        g = E.git_file(self.root, "a.py")
+        self.assertTrue(g["tracked"])
+        self.assertIn("return 1", g["head"])
+        self.assertEqual(g["ranges"], [{"type": "modified", "start": 2, "end": 3}])
+        self.assertTrue(E.git_file(self.root, "new.txt")["ranges"] == [])
+        self.assertFalse(E.git_file(self.root, "new.txt")["tracked"])
+        self.assertFalse(E.git_file(self.root, "gone.txt")["exists"])
+
+    def test_revert_file_and_hunk(self):
+        write(self.root, "a.py", "def hello():\n    return 2\nnew = 1\n")
+        r = E.revert(self.root, "a.py", {"oldStart": 2, "oldLines": 1, "newStart": 2, "newLines": 2})
+        self.assertTrue(r["reverted"])
+        with open(os.path.join(self.root, "a.py")) as fh:
+            self.assertEqual(fh.read(), "def hello():\n    return 1\n")
+        write(self.root, "a.py", "def hello():\n    return 2\n")
+        r = E.revert(self.root, "a.py")
+        self.assertTrue(r["restored"])
+        with open(os.path.join(self.root, "a.py")) as fh:
+            self.assertEqual(fh.read(), "def hello():\n    return 1\n")
+        write(self.root, "fresh.txt", "x\n")
+        r = E.revert(self.root, "fresh.txt")
+        self.assertTrue(r["deleted"])
+        self.assertFalse(os.path.exists(os.path.join(self.root, "fresh.txt")))
+
+    def test_mkdir_and_rename_stay_confined(self):
+        r = E.mkdir(self.root, "new/deep/folder")
+        self.assertTrue(r["created"])
+        self.assertTrue(os.path.isdir(os.path.join(self.root, "new", "deep", "folder")))
+        with self.assertRaises(E.Invalid):
+            E.mkdir(self.root, "../outside")
+        with self.assertRaises(E.Invalid):
+            E.mkdir(self.root, "/tmp/absolute")
+        with self.assertRaises(E.Invalid):
+            E.mkdir(self.root, ".git/evil")
+        with self.assertRaises(E.Invalid):
+            E.mkdir(self.root, "new/deep/folder")
+        r = E.rename(self.root, "a.py", "new/deep/folder/b.py")
+        self.assertTrue(r["renamed"])
+        self.assertTrue(os.path.isfile(os.path.join(self.root, "new", "deep", "folder", "b.py")))
+        with self.assertRaises(E.Invalid):
+            E.rename(self.root, "new/deep/folder/b.py", "../escape.py")
+        r = E.delete(self.root, "new/deep/folder")
+        self.assertTrue(r["deleted"])
+        self.assertFalse(os.path.exists(os.path.join(self.root, "new", "deep", "folder")))
+
+    def test_ignored_files_are_listed_without_vendor_contents(self):
+        write(self.root, ".gitignore", "node_modules/\n*.log\nbuild/\n")
+        write(self.root, "node_modules/pkg/n.js", "x\n")
+        write(self.root, "debug.log", "x\n")
+        write(self.root, "build/out/b.js", "x\n")
+        subprocess.run(["git", "-C", self.root, "add", ".gitignore"], check=True)
+        subprocess.run(["git", "-C", self.root, "commit", "-qm", "ignore"], check=True)
+        ignored = E.ignored_files(self.root)
+        self.assertIn("node_modules/", ignored)
+        self.assertIn("build/", ignored)
+        self.assertIn("debug.log", ignored)
+        self.assertFalse(any("pkg/n.js" in p for p in ignored))
+        st = E.status(self.root)
+        self.assertIn("node_modules/", st["ignored"])
+        self.assertNotIn("node_modules/pkg/n.js", st["files"])
+
+    def test_symbol_search_finds_definition_and_references(self):
+        write(self.root, "b.py", "from a import hello\n\nprint(hello())\n")
+        s = E.symbol(self.root, "hello", "a.py")
+        self.assertEqual([(d["path"], d["line"]) for d in s["definitions"]], [("a.py", 1)])
+        paths = {r["path"] for r in s["references"]}
+        self.assertIn("a.py", paths)
+        self.assertIn("b.py", paths)
+        self.assertTrue(all(r["line"] == 1 for r in s["references"] if r["path"] == "a.py"))
+
+
+class EditorFormatTest(unittest.TestCase):
+    def setUp(self):
+        C.LFG_HOME = _TMP_HOME
+        self.root = tempfile.mkdtemp(prefix="lfg-editor-fmt-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        write(self.root, "a.py", "x=1\n")
+        write(self.root, "a.js", "const x=1\n")
+
+    def test_format_is_a_noop_when_no_formatter_found(self):
+        from unittest import mock
+        with mock.patch.object(E.shutil, "which", return_value=None):
+            py = E.format(self.root, "a.py", "x=1\n")
+            js = E.format(self.root, "a.js", "const x=1\n")
+        self.assertFalse(py["formatted"])
+        self.assertEqual(py["text"], "x=1\n")
+        self.assertFalse(js["formatted"])
+        self.assertEqual(js["missing"], "prettier")
+        self.assertEqual(js["text"], "const x=1\n")
 
 
 if __name__ == "__main__":
@@ -154,3 +301,15 @@ class GitDirTest(unittest.TestCase):
         with self.assertRaises(E.Invalid):
             E.write(root, ".git/hooks/pre-commit", "#!/bin/sh\n", create=True)
         self.assertFalse(os.path.exists(os.path.join(root, ".git", "hooks", "pre-commit")))
+
+
+class DeleteSymlinkTest(unittest.TestCase):
+    def test_deleting_a_link_keeps_its_target(self):
+        root = tempfile.mkdtemp(prefix="lfg-ed-ln-")
+        self.addCleanup(shutil.rmtree, root, True)
+        os.makedirs(os.path.join(root, "real"))
+        open(os.path.join(root, "real", "keep.txt"), "w").close()
+        os.symlink(os.path.join(root, "real"), os.path.join(root, "link"))
+        E.delete(root, "link")
+        self.assertFalse(os.path.lexists(os.path.join(root, "link")))
+        self.assertTrue(os.path.exists(os.path.join(root, "real", "keep.txt")))

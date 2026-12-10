@@ -325,3 +325,21 @@ def emit(obj, as_json, human):
         print(json.dumps(obj, separators=(",", ":"), default=str))
     else:
         human(obj)
+
+
+# ---------------------------------------------------------------- outbound HTTP with credentials
+
+class _NoRedirect(__import__("urllib.request").request.HTTPRedirectHandler):
+    """urllib follows redirects and keeps the Authorization header, even to another host or from https to http.
+    Calls that carry a token never follow one: a redirect is answered as the error it is."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def open_authed(req, timeout=25):
+    """urlopen for requests that carry credentials: https only, no redirects."""
+    import urllib.parse
+    import urllib.request
+    if urllib.parse.urlsplit(req.full_url).scheme != "https":
+        raise ValueError("credentials are only sent over https")
+    return urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)

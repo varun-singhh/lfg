@@ -2,7 +2,7 @@
 (h => { if (!h || h === "#" || /^#(lfg|onboarding|unlock=)/.test(h)) document.body.classList.add("bare"); })(location.hash);
 /* Appearance (Settings → Appearance), kept per browser: mode, a light and a dark theme, accent, density, text size,
    glow and motion. Applied before the first paint, and again when the system switches light/dark. */
-const AP_DEFAULT = { mode: "system", light: "lfg", dark: "graphite", accent: "orange", density: "comfortable", text: "m", glow: "on", motion: "on", sky: "constellations" };
+const AP_DEFAULT = { mode: "system", light: "lfg", dark: "graphite", accent: "orange", density: "comfortable", text: "m", glow: "on", motion: "on", sky: "constellations", material: window.__LFG_DESKTOP__ ? "glass" : "solid" };
 function apRead() {
   try {
     const saved = JSON.parse(localStorage.getItem("lfg.appearance") || "{}");
@@ -15,7 +15,7 @@ function apApply(a) {
   const dark = a.mode === "dark" || (a.mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
   const r = document.documentElement.dataset;
   r.mode = dark ? "dark" : "light"; r.theme = dark ? a.dark : a.light;
-  r.accent = a.accent; r.density = a.density; r.text = a.text; r.glow = a.glow; r.motion = a.motion; r.sky = a.sky || "none";
+  r.accent = a.accent; r.density = a.density; r.text = a.text; r.glow = a.glow; r.motion = a.motion; r.sky = a.sky || "none"; r.material = a.material === "glass" ? "glass" : "solid";
 }
 function apSet(k, v) { const a = apRead(); a[k] = v; a.v = 2; try { localStorage.setItem("lfg.appearance", JSON.stringify(a)); } catch (e) { /* private window: this visit only */ } apApply(a); apFavicon(); return a; }
 /* The logo, drawn in the accent colour (inline, so it follows the theme); the favicon is rebuilt to match. */
@@ -946,6 +946,7 @@ function settingsAppearance() {
       ${row("Accent colour", "Buttons, links, selection and focus.", `<div class="ap-acc">${AP_ACCENTS.map(([v, c]) => `<button class="${a.accent === v ? "on" : ""}" data-ap="accent" data-v="${v}" style="background:${c}" title="${v}" aria-label="${v}"></button>`).join("")}</div>`)}
       ${row("Density", "Compact fits more rows on screen.", seg("density", [["comfortable", "Comfortable"], ["compact", "Compact"]]))}
       ${row("Text size", "", seg("text", [["s", "Small"], ["m", "Default"], ["l", "Large"]]))}
+      ${row("Material", window.__LFG_DESKTOP__ ? "Glass lets your desktop show softly through the sidebar, bars and menus." : "Glass makes the sidebar, bars and menus frosted and translucent.", seg("material", [["glass", "Glass"], ["solid", "Solid"]]))}
       ${row("Background glow", "The faint coloured light behind the page.", seg("glow", [["on", "On"], ["off", "Off"]]))}
       ${row("Motion", "Animations and transitions.", seg("motion", [["on", "On"], ["off", "Reduced"]]))}
     </div>
@@ -2060,6 +2061,15 @@ async function termNew() {
   termShow(t.id);
   requestAnimationFrame(() => { try { t.fit.fit(); save("term_resize", { id: t.id, cols: t.x.cols, rows: t.x.rows }); } catch (e) { /* ok */ } });
 }
+/* Run a command the user asked for (a button they clicked, e.g. "Sign in to GitHub") in a new terminal tab, where
+   they can see it and answer its questions. */
+async function termRun(cmd) {
+  TERM.open = true; termLayout();
+  await termNew();
+  const id = TERM.active;
+  if (id) setTimeout(() => save("term_input", { id, data: cmd + "\r" }), 350);
+}
+window.termRun = termRun;
 async function termToggle(force) {
   TERM.open = force == null ? !TERM.open : force;
   localStorage.setItem("lfg.term.open", TERM.open ? "1" : "");
@@ -4943,7 +4953,7 @@ async function route(opts) {
   $("#update-banner").hidden = key === "help";  // Help has no update banner; the sidebar shows the version  // fills the window; its own parts scroll
   view.classList.toggle("welcome", key === "onboarding");  // the review screens are two panes: use the width
   const open = soft ? $$("details[open]", view).map((d, i) => d.id || "i" + i) : [];
-  if (!soft) view.innerHTML = '<div class="skeleton" style="height:60px;width:40%"></div><div class="skeleton mt"></div><div class="skeleton mt" style="height:220px"></div>';
+  if (!soft) view.innerHTML = '<div class="lfg-page-loading" role="status" aria-label="Loading"><span class="lfg-loader lg"></span></div>';
   let html;
   try { html = await PAGES[key](decodeURIComponent(arg)); } catch (e) { html = unavailable({ why: "Couldn't load this page: " + e.message }); }
   if (seq !== renderSeq) return;
@@ -6118,6 +6128,21 @@ async function init() {
     sel.disabled = true;
     sel.title = `This tab is the ${name} workspace. Open another repo with New tab (⌘T).`;
     document.title = `${name} · LFG`;
+  }
+  /* `lfg .` in a terminal: the CLI leaves a request; the main window (not repo tabs) takes it, switches to that
+     repo and opens the Editor. The file to open goes to the Editor in sessionStorage "lfg.editor.open". */
+  if (!TAB_REPO) {
+    const takeOpen = async () => {
+      if (document.hidden) return;
+      let q; try { q = await api("open_request"); } catch (e) { return; }
+      if (!q || !q.repo) return;
+      if (!state.repos.some(x => x.id === q.repo)) return toast("LFG doesn't know that repo yet. Run `lfg enable` there.");
+      try { if (q.path) sessionStorage.setItem("lfg.editor.open", q.path); } catch (e) { /* ignore */ }
+      if (q.repo !== state.repo) { $("#repo").value = q.repo; await $("#repo").onchange(); }
+      if (location.hash !== "#editor") location.hash = "#editor"; else route({ soft: true });
+    };
+    setInterval(takeOpen, 2000);
+    window.addEventListener("focus", takeOpen);
   }
   $("#repo").onchange = async () => {
     state.repo = $("#repo").value; rememberRepo(state.repo); state.navSess = []; state.sess = null;

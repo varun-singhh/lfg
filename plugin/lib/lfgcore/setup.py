@@ -43,6 +43,10 @@ def hardened_rules():
 
 
 # Optional packs. Core is what every LFG repo needs; the rest are only installed when you ask for them.
+# Python tools are installed at exact versions checked against OSV (no known vulnerabilities), never "latest":
+# a compromised or broken new release can't reach users until LFG is updated to it on purpose.
+UV_PIN = {"code-review-graph": "2.4.0", "graphifyy": "0.9.91", "picklescan": "1.0.5", "headroom-ai": "0.41.0"}
+
 PACKS = {
     "core": {"title": "Core", "about": "Plugin, guard, code graphs, runs and the dashboard.",
              # terminal-notifier: macOS notifications from the browser dashboard that open the page when clicked
@@ -201,7 +205,7 @@ def add_pack(name, yes=False, log=print, allow_scripts=True):
     for t in [m[3:] for m in pack_missing(name) if m.startswith("uv:")]:
         if not uv:
             raise RuntimeError("uv is needed to install %s (it comes with Core)" % t)
-        _step(log, [uv, "tool", "install", t])
+        _step(log, [uv, "tool", "install", "%s==%s" % (t, UV_PIN[t]) if t in UV_PIN else t])
         installed.append(t + " (uv)")
     if p.get("script") == "strix" and not which("strix"):
         if allow_scripts and (yes or _ask("Strix's official installer is a curl | bash script from %s. Run it now?"
@@ -537,6 +541,10 @@ def _repos_with_graphs():
 # ---------------------------------------------------------------- what's new (printed once after an update)
 
 WHATS_NEW = {
+    "1.3.0": ["Editor: errors as you type, git change markers, a Changes view (revert, Ask LFG, Fix with LFG), "
+              "format on save, ⌘-hover for where a name is used and ⌘-click to jump. `lfg .` opens a repo in it.",
+              "⌘[ and ⌘] go back and forward, a Glass look (Settings → Appearance), and LFG remembers your sidebar "
+              "and settings between launches."],
     "1.2.0": ["Editor: browse your repo's files, edit and save them, find and replace in a file (⌘F), and search "
               "and replace across the project (⌘⇧F). It's in the sidebar.",
               "Updates finish on their own: after Update now or Update and restart, LFG restarts itself on the new "

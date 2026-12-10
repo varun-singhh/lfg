@@ -144,7 +144,7 @@
     overlay.hidden = false;
     input.value = "";
     input.focus();
-    list.innerHTML = '<div class="cmdk-empty">Loading…</div>';
+    list.innerHTML = '<div class="cmdk-empty"><span class="lfg-loader"></span> Loading…</div>';
     loaded = null;
     await load();
     render("");

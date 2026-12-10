@@ -198,7 +198,18 @@ fn which(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The engine's address is the page's origin, and the page keeps its settings (sidebar, theme, open tabs) in
+/// that origin's storage. A random port every launch meant a new, empty origin, so the app forgot everything
+/// on restart. Use the same port each time (the first free one of a small fixed range), random only if all
+/// of them are taken.
+const STABLE_PORTS: std::ops::RangeInclusive<u16> = 47821..=47830;
+
 fn free_port() -> Result<u16, String> {
+    for p in STABLE_PORTS {
+        if TcpListener::bind(("127.0.0.1", p)).is_ok() {
+            return Ok(p);
+        }
+    }
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
     Ok(listener.local_addr().map_err(|e| e.to_string())?.port())
 }

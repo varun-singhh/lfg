@@ -42,7 +42,7 @@ def _get(path, params=None):
     req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token,
                                                "User-Agent": "lfg-desktop/%s" % C.VERSION})
     try:
-        with urllib.request.urlopen(req, timeout=25) as r:
+        with C.open_authed(req, timeout=25) as r:
             return json.loads(r.read().decode())
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
