@@ -286,11 +286,26 @@ fn create_main(app: &AppHandle, info: &engine::EngineInfo, token: &str) -> tauri
         .min_inner_size(900.0, 620.0)
         .initialization_script(&init)
         .tabbing_identifier(workspaces::TAB_GROUP)
+        .transparent(true)
+        .effects(glass_effects())
         .build()?;
     if let Some(w) = app.get_webview_window("main") {
         dialogs::install(&w);
     }
     Ok(())
+}
+
+/// The native macOS material behind the page: with Settings → Appearance → Material: Glass the page is
+/// translucent and this shows through (the desktop's colours, softly blurred); with Solid the page covers it.
+pub fn glass_effects() -> tauri::utils::config::WindowEffectsConfig {
+    use tauri::window::{Effect, EffectState};
+    tauri::utils::config::WindowEffectsConfig {
+        effects: vec![Effect::UnderWindowBackground],
+        state: Some(EffectState::FollowsWindowActiveState),
+        radius: None,
+        color: None,
+        ..Default::default()
+    }
 }
 
 fn create_recovery(app: &AppHandle, error: &str) -> tauri::Result<()> {

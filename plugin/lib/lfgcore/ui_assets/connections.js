@@ -46,9 +46,11 @@
     const out = [];
     out.push(row("github", "GitHub & Actions", !!g.available,
       g.available ? esc((g.repo || {}).name || "Signed in with gh") + " · pull requests, checks and workflow runs" : esc(g.why || "Sign in with `gh auth login`"),
-      `<button class="btn small" data-conn="github-refresh">Refresh</button>`, ""));
+      g.available ? `<button class="btn small" data-conn="github-refresh">Refresh</button>`
+        : `<button class="btn small primary" data-run="gh auth login">Sign in</button>`, ""));
     out.push(row("linear", "Linear", !!l.configured,
-      l.configured ? esc([l.team, l.workspace].filter(Boolean).join(" · ") || "Connected through Claude Code") : "Turn on the Linear pack in Feature packs, then sign in with /mcp in Claude Code", "", ""));
+      l.configured ? esc([l.team, l.workspace].filter(Boolean).join(" · ") || "Connected through Claude Code") : "Read Linear issues in LFG; you sign in once in Claude Code",
+      l.configured ? "" : `<button class="btn small primary" data-pack-go="linear">Set up</button>`, ""));
     const jiraOk = !!(j.configured && j.has_token);
     out.push(row("jira", "Jira", jiraOk, jiraOk ? esc(j.base_url || "") : "Read issues and comment, with an API token kept in Keychain",
       `<button class="btn small${jiraOk ? "" : " primary"}" data-cx-open="jira">${jiraOk ? "Edit" : "Connect"}</button>`,
@@ -57,7 +59,8 @@
        ${field("jira-token", "API token", "password", "", jiraOk ? "Saved in Keychain · paste to replace" : "Paste an Atlassian API token")}
        <div class="cx-actions"><span class="muted small grow">The token goes to macOS Keychain, never to LFG's files or exports.</span><button class="btn small primary" data-conn="jira-save">Save</button></div>`));
     out.push(row("sonar", "SonarQube", !!sq.configured,
-      sq.configured ? (last.gate ? `Quality gate ${esc(last.gate)}` : "Running locally") + " · details on the Checks page" : "Turn on the SonarQube pack in Feature packs", "", ""));
+      sq.configured ? (last.gate ? `Quality gate ${esc(last.gate)}` : "Running locally") + " · details on the Checks page" : "Find what SonarCloud would fail, locally, before you push (needs Docker)",
+      sq.configured ? `<a class="btn small" href="#checks">Open Checks</a>` : `<button class="btn small primary" data-pack-go="sonarqube">Set up</button>`, ""));
     out.push(row("vercel", "Vercel", !!v.configured, v.configured ? "Deployments matched to each pull request's commit" : "See the deployment for each pull request. Read-only.",
       `<button class="btn small${v.configured ? "" : " primary"}" data-cx-open="vercel">${v.configured ? "Edit" : "Connect"}</button>`,
       `${field("vercel-token", "Access token", "password", "", v.configured ? "Saved in Keychain · paste to replace" : "Paste a Vercel access token")}
@@ -65,7 +68,8 @@
     const running = containers.filter(c => c.state === "running").length;
     out.push(row("docker", "Docker", !!dk.available,
       dk.available ? `${containers.length ? `${running} of ${containers.length} containers running` : "No containers"}${dk.version ? ` · v${esc(dk.version)}` : ""}` : esc(dk.why || "Docker isn't running"),
-      dk.available && containers.length ? `<button class="btn small" data-cx-open="docker">Containers</button>` : "",
+      dk.available ? (containers.length ? `<button class="btn small" data-cx-open="docker">Containers</button>` : "")
+        : `<button class="btn small primary" data-conn="docker-open">Open Docker</button>`,
       containers.length ? `<div class="cx-list">${containers.map(c => `<div class="cx-c"><span class="cx-dot ${c.state === "running" ? "ok" : ""}"></span>
           <span class="grow"><b>${esc(c.name)}</b><span class="muted small">${esc(c.image || "")}${c.stats ? ` · ${esc(c.stats.cpu)} CPU · ${esc(c.stats.memory)}` : ""}</span></span>
           <button class="btn tiny" data-docker="logs" data-name="${esc(c.name)}">Logs</button>
@@ -73,7 +77,7 @@
           <p class="muted small">Start and stop ask first. LFG never deletes containers, images or volumes.</p></div>` : ""));
     out.push(`<div class="int-item cx-item"><div class="int-row"><span class="int-main" tabindex="-1">${ico("share")}
       <span class="grow"><span class="int-nm">Slack & Teams</span><span class="int-st">Share a decision from Brain: LFG copies a readable card, you pick the channel and press send</span></span></span>
-      <span class="cx-state">${dot(false)}Manual</span><span class="cx-act"></span></div></div>`);
+      <span class="cx-state">${dot(false)}Manual</span><span class="cx-act"><a class="btn small" href="#brainpage">Open Brain</a></span></div></div>`);
     return out.join("");
   }
   window.connectionsTitle = "Tools & connections";
@@ -130,6 +134,24 @@
     });
     click('[data-conn="github-refresh"]', () => { toast("Refreshing GitHub state…"); reload(); });
     click('[data-conn="docker-refresh"]', () => reload());
+    $$("[data-run]", root).forEach(b => b.onclick = () => {
+      if (typeof window.termRun !== "function") return toast("Run `" + b.dataset.run + "` in a terminal");
+      window.termRun(b.dataset.run);
+      toast("Finish signing in in the terminal below, then press Refresh");
+    });
+    $$("[data-pack-go]", root).forEach(b => b.onclick = () => {
+      const name = b.dataset.packGo;
+      const tab = $$('[data-tabs="integrations"] .tab').find(x => /pack/i.test(x.textContent));
+      if (tab) tab.click();
+      setTimeout(() => {
+        const el = document.querySelector(`[data-pack="${name}"]`);
+        if (el) { el.scrollIntoView({ block: "center", behavior: "smooth" }); el.classList.add("cx-flash"); setTimeout(() => el.classList.remove("cx-flash"), 1800); }
+      }, 700);
+    });
+    click('[data-conn="docker-open"]', async () => {
+      const r = await save("desktop_open_docker", {});
+      toast(r && r.ok === false ? (r.why || "Couldn't open Docker") : "Opening Docker… press Refresh when it's running");
+    });
     $$("[data-docker]", root).forEach(b => b.onclick = async () => {
       const name = b.dataset.name;
       const action = b.dataset.docker;

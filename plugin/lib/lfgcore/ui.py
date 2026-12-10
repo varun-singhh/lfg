@@ -229,10 +229,14 @@ def api(view, q):
     if view == "skilltext":
         from . import control as K
         return K.skill_text(_arg(q, "id"), _rid(q))
+    if view == "open_request":  # `lfg .` from a terminal: which repo/file to show in the Editor
+        from . import open_request as OR
+        return OR.take()
     if view == "github":
         from . import ghstar
         return ghstar.view()
-    if view in ("editor_tree", "editor_file", "editor_search"):  # the Editor page's files, inside the repo only
+    if view in ("editor_tree", "editor_file", "editor_search", "editor_git", "editor_status",
+                   "editor_symbol"):  # the Editor page's files, inside the repo only
         from . import editor as E
         rid = _rid(q)
         root = dash.repo_root(rid) if rid else None
@@ -243,6 +247,12 @@ def api(view, q):
                 return E.tree(root)
             if view == "editor_file":
                 return E.read(root, _arg(q, "path"))
+            if view == "editor_git":
+                return E.git_file(root, _arg(q, "path"))
+            if view == "editor_status":
+                return E.status(root)
+            if view == "editor_symbol":
+                return E.symbol(root, _arg(q, "name"), _arg(q, "path"))
             return E.search(root, _arg(q, "q"), regex=_arg(q, "regex") == "1", case=_arg(q, "case") == "1",
                             word=_arg(q, "word") == "1", include=_arg(q, "include"), exclude=_arg(q, "exclude"))
         except E.Invalid as e:
@@ -453,6 +463,13 @@ def save(what, body):
             if what == "desktop_share":
                 from .integrations import manager as IM
                 return IM.share_item(body.get("id"), body.get("channel") or "slack")
+            if what == "desktop_open_docker":  # the Connections page's Open Docker button
+                if sys.platform != "darwin":
+                    raise S.Invalid("Start Docker yourself on this system")
+                cp = subprocess.run(["/usr/bin/open", "-a", "Docker"], capture_output=True, timeout=15)
+                if cp.returncode:
+                    raise S.Invalid("Docker Desktop isn't installed: turn on the Ship check pack in Feature packs")
+                return {"ok": True}
             if what in ("desktop_install", "desktop_install_open", "desktop_relaunch"):
                 from . import desktop_install as DI
                 try:
@@ -699,9 +716,55 @@ def editor_action(what, body):
     if not root or not os.path.isdir(root):
         raise S.Invalid("LFG doesn't know where this project is on disk")
     if what == "editor_save":
-        return E.write(root, str(body.get("path") or ""), body.get("text"),
-                       mtime=body.get("mtime"), force=bool(body.get("force")), create=bool(body.get("create")),
-                       eol=body.get("eol"), encoding=body.get("encoding") or "utf-8")
+        text = body.get("text")
+        note = ""
+        if body.get("format"):
+            try:
+                fmt = E.format(root, str(body.get("path") or ""), text)
+                if fmt.get("formatted"):
+                    text = fmt.get("text", text)
+                elif fmt.get("missing"):
+                    note = "missing:" + fmt["missing"]
+                elif fmt.get("error"):
+                    note = fmt["error"]
+            except E.Invalid:
+                raise
+            except Exception:
+                note = ""
+        res = E.write(root, str(body.get("path") or ""), text,
+                      mtime=body.get("mtime"), force=bool(body.get("force")), create=bool(body.get("create")),
+                      eol=body.get("eol"), encoding=body.get("encoding") or "utf-8")
+        if body.get("format"):
+            res["text"] = text
+        if note:
+            res["formatNote"] = note
+        return res
+    if what == "editor_check":
+        return E.check(root, str(body.get("path") or ""), body.get("text"))
+    if what == "editor_mkdir":
+        return E.mkdir(root, str(body.get("path") or ""))
+    if what == "editor_rename":
+        return E.rename(root, str(body.get("path") or ""), str(body.get("newPath") or body.get("new_path") or ""))
+    if what == "editor_delete":
+        return E.delete(root, str(body.get("path") or ""))
+    if what == "editor_revert":
+        return E.revert(root, str(body.get("path") or ""), body.get("hunk") if body.get("hunk") else None)
+    if what in ("editor_ask", "editor_fix_start"):
+        from . import claudesess as CS
+        try:
+            if what == "editor_ask":
+                return E.ask(rid, root, body.get("question"), body.get("diff") or "", body.get("files") or [])
+            return E.fix_start(rid, root, body.get("problem"), body.get("files") or [])
+        except (CS.Invalid, ValueError) as e:
+            raise S.Invalid(str(e)) from None
+    if what == "editor_fix_diff":
+        return E.fix_diff(root, str(body.get("worktree") or ""))
+    if what == "editor_fix_apply":
+        return E.apply_fix(root, str(body.get("worktree") or ""))
+    if what == "editor_fix_discard":
+        return E.discard_fix(root, str(body.get("worktree") or ""))
+    if what == "editor_fix_cleanup":
+        return E.cleanup_fix(rid, root, str(body.get("worktree") or ""), body.get("id"))
     if what == "editor_replace":
         return E.replace_all(root, str(body.get("q") or ""), str(body.get("replacement") or ""),
                              regex=bool(body.get("regex")), case=bool(body.get("case")), word=bool(body.get("word")),
@@ -949,7 +1012,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not u.path.startswith("/api/save/"):
             return no(404, "not found")
         size = int(self.headers.get("Content-Length") or 0)
-        limit = MAX_UPLOAD if u.path in ("/api/save/sess_upload", "/api/save/editor_save") else MAX_BODY
+        limit = MAX_UPLOAD if u.path in ("/api/save/sess_upload", "/api/save/editor_save",
+                                        "/api/save/editor_check") else MAX_BODY
         if not (self.headers.get("Content-Type") or "").startswith("application/json") or not 0 < size <= limit:
             return no(400, "expected a JSON body")
         try:

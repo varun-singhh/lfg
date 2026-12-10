@@ -107,6 +107,9 @@ def offer(fresh=False):
 
 
 def _download(url, dest, step):
+    """Only this repo's GitHub release assets, over https (GitHub then redirects to its own download host)."""
+    if not str(url).startswith("https://github.com/%s/releases/download/" % REPO):
+        raise Invalid("refusing to download from %s" % str(url)[:120])
     _JOB["step"] = step
     req = urllib.request.Request(url, headers={"User-Agent": "lfg"})
     with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as fh:

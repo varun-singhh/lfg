@@ -97,7 +97,7 @@ def _jira_request(path):
     req = urllib.request.Request(url, headers={"Authorization": "Basic " + auth, "Accept": "application/json",
                                                "User-Agent": "lfg-desktop/%s" % C.VERSION})
     try:
-        with urllib.request.urlopen(req, timeout=25) as r:
+        with C.open_authed(req, timeout=25) as r:
             return json.loads(r.read().decode())
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
@@ -149,7 +149,7 @@ def jira_comment(key, text, confirmed=False):
                                  headers={"Authorization": "Basic " + auth, "Content-Type": "application/json",
                                           "Accept": "application/json", "User-Agent": "lfg-desktop/%s" % C.VERSION})
     try:
-        with urllib.request.urlopen(req, timeout=25) as r:
+        with C.open_authed(req, timeout=25) as r:
             return {"posted": True, "id": (json.loads(r.read().decode()) or {}).get("id")}
     except urllib.error.HTTPError as e:
         raise Invalid("Jira comment failed (%d)" % e.code) from None

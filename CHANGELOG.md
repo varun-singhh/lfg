@@ -2,6 +2,25 @@
 
 All notable changes to LFG. The version lives in `plugin/.claude-plugin/plugin.json`.
 
+## 1.3.0 (2026-12-10)
+
+### Added
+- **Editor, like VS Code.** Errors and warnings underlined as you type (Python, JSON, JS, shell, TOML and YAML, plus ruff, eslint and shellcheck when installed), with a Problems list. Git change bars beside the line numbers and M/A/D marks in the file tree. A slim bar with the branch, files changed (+/−) and the linked pull request. A **Changes** view: old and new side by side, revert a file or one change, pick lines like a GitHub review (click, Shift-click or drag the line numbers), then **Ask LFG** about them (answer only) or **Fix with LFG** in its own worktree, then apply or discard the fix and remove the worktree and session. New file, new folder, rename and delete from a right-click menu. Git-ignored files grouped in one **Ignored files** folder. Prettier (or ruff for Python) formats on save when installed. ⌘-hover a name to list where it's defined and used (the list stays open as you move into it); ⌘-click to jump. The Explorer hides in the Changes view. A **Commands** button lists everything. **⌘F** opens one find panel, like ⌘K: File, Folder or Project at the top (File when a file is open, Folder when you've picked one in the Explorer), results as you type with every match marked and grouped by file, and replace or replace all. The Explorer's search box finds files by name as you type. The Explorer and editor scroll inside the window instead of growing past it.
+- **`lfg .`** (or `lfg <folder>`, `lfg <file>`) opens that repo or file in LFG's Editor.
+- **⌘[ and ⌘]** go back and forward. In the Editor they move through the places your cursor has been, across files (line 600, then 340, then line 12 of the file before), like VS Code; elsewhere through pages. A small hint in the corner shows them; › tucks it against the edge.
+- **Glass** (Settings → Appearance → Material): menus, the palette, sheets and the top bar are softly frosted. Your theme's colours stay as they are. On by default in LFG Desktop.
+- **One loader everywhere**, in your accent colour, wherever LFG is waiting.
+- **Connections**: every tool has a button now: Sign in (GitHub), Set up (Linear, SonarQube), Open Docker, Open Brain.
+
+### Fixed
+- **LFG Desktop forgot your sidebar and settings when it restarted.** Its engine now uses the same local address every launch.
+
+### Security
+- Calls that carry an API key (Jira, Vercel) go over https only and never follow redirects, so a token can't be passed to another site.
+- The desktop installer only downloads from this repo's GitHub Releases.
+- Python tools LFG installs are pinned to exact versions checked against known vulnerabilities; GitHub Actions are pinned to exact commits with least-privilege permissions; the Tauri CLI is pinned and installed from its lockfile.
+- The Editor never writes inside `.git`, and deleting a symlink removes the link, not what it points to.
+
 ## 1.2.0 (2026-12-09)
 
 ### Added

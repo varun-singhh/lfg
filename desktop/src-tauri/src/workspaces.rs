@@ -112,6 +112,8 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, repo: &str, branch: &str, path: &str
         .min_inner_size(900.0, 620.0)
         .initialization_script(&init)
         .tabbing_identifier(TAB_GROUP)
+        .transparent(true)
+        .effects(crate::glass_effects())
         .build()
         .map_err(|e| e.to_string())?;
     crate::dialogs::install(&window);

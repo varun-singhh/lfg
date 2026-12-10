@@ -403,3 +403,34 @@ class RestartTest(unittest.TestCase):
         self.assertIn('if what == "engine_restart":', src)
         self.assertIn('"restart_app"', open(os.path.join(os.path.dirname(ui.__file__), "..", "..", "..",
                                                        "desktop", "src-tauri", "build.rs")).read())
+
+
+class SecurityTest(unittest.TestCase):
+    def test_installer_downloads_only_from_this_repos_releases(self):
+        from lfgcore import desktop_install as DI
+        for bad in ("http://github.com/varun-singhh/lfg/releases/download/x.dmg",
+                    "https://evil.example/LFG.dmg", "file:///etc/passwd",
+                    "https://github.com/someone/lfg/releases/download/x.dmg"):
+            with self.assertRaises(DI.Invalid):
+                DI._download(bad, "/dev/null", "x")
+
+    def test_credentials_only_over_https(self):
+        import urllib.request
+        from lfgcore import common as C
+        for bad in ("http://jira.example/rest", "file:///etc/passwd"):
+            with self.assertRaises(ValueError):
+                C.open_authed(urllib.request.Request(bad, headers={"Authorization": "Basic x"}))
+
+    def test_token_calls_never_follow_redirects(self):
+        from lfgcore import common as C
+        h = C._NoRedirect()
+        self.assertIsNone(h.redirect_request(None, None, 302, "Found", {}, "http://elsewhere/"))
+
+
+class PinnedToolsTest(unittest.TestCase):
+    def test_every_python_tool_is_pinned(self):
+        from lfgcore import setup as SU
+        tools = {t for p in SU.PACKS.values() for t in p.get("uv", [])}
+        self.assertEqual(tools - set(SU.UV_PIN), set())
+        for v in SU.UV_PIN.values():
+            self.assertRegex(v, r"^\d+\.\d+\.\d+$")

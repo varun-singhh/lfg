@@ -1100,6 +1100,28 @@ def cmd_vendor(a):
     return 0
 
 
+def cmd_open_path(path):
+    """Open a repo (or one file in it) in LFG's Editor, like `code .`: LFG Desktop if it's installed, else the
+    browser dashboard (started if it isn't running)."""
+    from . import dash
+    from . import open_request as OR
+    path = os.path.realpath(path)
+    where = path if os.path.isdir(path) else os.path.dirname(path)
+    root = C.repo_root(where)
+    if not root:
+        C.die("%s isn't in a git repo." % path, 1)
+    rid = C.repo_id(root)
+    if rid not in dash.repo_ids():
+        C.die("LFG isn't on in %s yet. Run `lfg enable` there first." % root, 1)
+    rel = os.path.relpath(path, os.path.realpath(root)) if os.path.isfile(path) else ""
+    OR.write(rid, rel)
+    how = OR.bring_forward()
+    print("Opening %s%s in LFG %s." % (os.path.basename(root), (" · " + rel) if rel else "", how))
+    if how == "dashboard (starting it)":
+        return main(["ui"])
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="lfg", description="LFG: an engineering pipeline for Claude Code. Start with "
                                 "`lfg setup`, then `lfg enable` in a repo.")
@@ -1286,6 +1308,9 @@ def main(argv=None):
     st.add_argument("--json", action="store_true")
     h = sp.add_parser("hook")
     h.add_argument("event")
+    args = sys.argv[1:] if argv is None else list(argv)
+    if len(args) == 1 and args[0] not in sp.choices and not args[0].startswith("-") and os.path.exists(args[0]):
+        return cmd_open_path(args[0])  # `lfg .`, `lfg <folder>`, `lfg <file>`: open it in LFG's Editor
     a = p.parse_args(argv)
     if a.cmd is None:
         p.print_help()
