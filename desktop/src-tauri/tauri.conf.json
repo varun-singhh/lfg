@@ -1,7 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "LFG",
+<<<<<<< HEAD
   "version": "2.0.0",
+=======
+  "version": "1.5.0",
+>>>>>>> origin/main
   "identifier": "dev.lfg.desktop",
   "build": {
     "frontendDist": "../../plugin/lib/lfgcore/ui_assets"

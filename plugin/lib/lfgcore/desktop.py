@@ -256,8 +256,12 @@ def status():
                             "notifications": prefs["notifications"],
                             "tray": prefs["tray"],
                             "keep_awake": prefs["keep_awake"],
+<<<<<<< HEAD
                             "memory_alerts": prefs["memory_alerts"],
                             "edition": prefs["edition"]},
+=======
+                            "memory_alerts": prefs["memory_alerts"]},
+>>>>>>> origin/main
             "need": _first_need(),
             "memory": _memory_status(),
             "usage": _usage_status(),

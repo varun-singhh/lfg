@@ -1,7 +1,11 @@
 """Global search for the dashboard: one read-only query across every repo LFG knows.
 
 Kinds: code (git grep), symbols (the code graphs when they exist, else the Editor's definition patterns),
+<<<<<<< HEAD
 prs (the Reviews page's cached lists), issues (your todos, with the Linear tickets on them), sessions
+=======
+prs (the Reviews page's cached lists), issues (the dev-graph mirror the Issues page reads), sessions
+>>>>>>> origin/main
 (Claude Code transcripts), worktrees, and docs & knowledge. A search never edits a repo, starts a graph
 build or a review, or writes a cache of its own: it only reads what LFG already has."""
 import concurrent.futures
@@ -321,6 +325,7 @@ def _prs(q, limit):
 # ---------------------------------------------------------------- issues
 
 def _issues(q, limit):
+<<<<<<< HEAD
     """The todos and their Linear tickets — the same list the Todos page and Luxe's Issues panel show.
     Read-only: it never refreshes a ticket or writes the todos store, so a keystroke can't touch Linear."""
     from . import todos as T
@@ -359,6 +364,33 @@ def _issues(q, limit):
             g = {"repo": rid, "name": names.get(rid) or ("Todos" if not rid else rid), "items": []}
             groups.append(g)
         g["items"].append(item)
+=======
+    groups = []
+    for rid, _root, name in _known_repos():
+        try:
+            d = dash.issues(rid)
+        except Exception:
+            continue
+        if not isinstance(d, dict) or d.get("available") is False:
+            continue
+        ws = d.get("linear_workspace") or ""
+        items = []
+        for i in d.get("issues") or []:
+            if not isinstance(i, dict):
+                continue
+            key = str(i.get("legacyRef") or i.get("slug") or "")
+            title = str(i.get("title") or key)
+            if q.lower() not in (key + " " + title).lower():
+                continue
+            url = ""
+            if ws and re.match(r"^[A-Za-z][A-Za-z0-9]+-\d+$", key):
+                url = "https://linear.app/%s/issue/%s" % (ws, key)
+            items.append({"title": title, "sub": " · ".join(x for x in (key, str(i.get("status") or "")) if x),
+                          "path": "", "line": 0, "href": "#issues", "url": url, "key": key,
+                          "preview": title})
+        if items:
+            groups.append({"repo": rid, "name": name, "items": items})
+>>>>>>> origin/main
     groups, capped = _cap(groups, limit)
     return _result("issues", q, groups, capped)
 
