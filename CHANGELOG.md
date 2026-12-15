@@ -2,6 +2,27 @@
 
 All notable changes to LFG. The version lives in `plugin/.claude-plugin/plugin.json`.
 
+## 1.5.0 (2026-12-15)
+
+### Added
+- **Search everything with ⌘F.** Outside the Editor, ⌘F searches every project LFG has. Pick what to search: **Code** (the default, every match with its line), **Symbols**, **PRs**, **Issues**, **Sessions**, **Worktrees**, or **Docs & knowledge**. Tab switches kinds; Enter opens the result, including a file at its line in the Editor.
+- **Quick Ask floats over any app.** ⌘⇧Space (or the menu-bar item) opens a small box at the bottom centre of the screen, over full-screen apps too. Pick the project, ask, and it starts a new session and opens it in LFG.
+- **The menu-bar item shows your plan limits.** "Session limit 73% left · resets in 2h 10m · week 96% left", taken from what Claude Code reports with each reply, with **Check Limits Now** when nothing has run yet. Overview is no longer in that menu.
+- **Notifications open the session that needs you**, in its project, with the question or request in the notification.
+- **Claude Code's own commands in sessions.** Typing `/` lists Claude Code's commands (`/compact`, `/context`, `/security-review` and the rest), your own and the project's custom commands, and plugin commands, next to LFG's skills.
+- **Git blame in the Editor.** Right-click the line numbers → **Show git blame**: who last changed each part and when, in front of the line numbers; hover for the commit.
+- **Format on save for many more languages**: Prettier or Biome, Ruff or Black, gofmt, rustfmt, shfmt, clang-format, swift-format, ktfmt, RuboCop, php-cs-fixer, StyLua, Taplo, terraform fmt, zig fmt, mix format, dart format, sqlfluff, xmllint, nixfmt, ormolu, ocamlformat, scalafmt and cmake-format, from the project's own install first. JSON is formatted even without a tool. When a formatter is missing, the Editor says which one to install.
+- **Terminal: split view and renaming.** Show two terminals side by side, and double-click (or right-click) a tab to rename it.
+
+### Fixed
+- **Posting a review could fail on GitHub's usual refusals.** On your own PR an approval is posted as a comment (with a note); comments on lines outside the diff move into the review body; a leftover pending review and signed-out `gh` get clear messages.
+- **Messages you send in a session show at once**, not after a refresh or Claude's first reply. A message that fails to send goes back into the box.
+- **Stop works when Claude doesn't stop.** Open prompts are answered, Claude Code is interrupted, and if it's still running after a few seconds it's ended (the session can be continued).
+- **The background panel no longer shows finished or stopped subagents and commands as running.**
+- **Sessions header:** the end, context and ⋯ buttons no longer overlap, and the tags are trimmed to what matters (branch, changes, PR, issue).
+- **Closing the only terminal tab closes the terminal.**
+- **Repo tabs could show another project's name.** Each tab keeps its own project; links to another project open (or switch to) that project's tab.
+
 ## 1.4.4 (2026-12-10)
 
 ### Added

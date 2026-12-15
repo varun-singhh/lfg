@@ -704,6 +704,45 @@ def head_text(root, rel):
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def blame(root, path):
+    """Who last changed each line of the saved file, from `git blame`: [{line, sha, author, time, summary}], one per
+    line. Lines not committed yet have no sha."""
+    full, rel = _in_repo(root, path)
+    if not is_repo(root):
+        raise Invalid("this project isn't a git repository")
+    try:
+        p = _git(root, "blame", "--porcelain", "-w", "--", rel, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        raise Invalid("git blame didn't finish") from None
+    if p.returncode:
+        err = p.stderr.decode("utf-8", "replace").strip()
+        raise Invalid("this file isn't in git yet" if "no such path" in err or "not tracked" in err
+                      else "git blame failed: %s" % err[-200:])
+    commits, out, cur = {}, [], None
+    for raw in p.stdout.decode("utf-8", "replace").split("\n"):
+        m = re.match(r"^([0-9a-f]{40}) \d+ (\d+)", raw)
+        if m:
+            cur = commits.setdefault(m.group(1), {"sha": m.group(1)})
+            line = int(m.group(2))
+            continue
+        if cur is None:
+            continue
+        if raw.startswith("\t"):
+            sha = cur["sha"]
+            committed = sha.strip("0") != ""
+            out.append({"line": line, "sha": sha[:8] if committed else "",
+                        "author": cur.get("author", "") if committed else "You",
+                        "time": cur.get("time", 0) if committed else 0,
+                        "summary": cur.get("summary", "") if committed else "Not committed yet"})
+        elif raw.startswith("author "):
+            cur["author"] = raw[7:]
+        elif raw.startswith("author-time "):
+            cur["time"] = int(raw[12:] or 0)
+        elif raw.startswith("summary "):
+            cur["summary"] = raw[8:]
+    return {"path": rel, "lines": out}
+
+
 def git_file(root, path):
     """HEAD text plus the saved file's changed line ranges, for the gutter's live diff."""
     full, rel = _in_repo(root, path)
@@ -912,40 +951,91 @@ def revert(root, path, hunk=None):
 
 
 # ---------------------------------------------------------------- formatting
+# Format on save, per language: (tool, its arguments; {rel} is the file's path in the repo). Each reads the buffer on
+# stdin and prints the formatted text. The repo's own copy of a tool wins (node_modules/.bin, .venv/bin), then PATH.
+FORMATTERS = [
+    (("py", "pyw", "pyi"), [("ruff", ["format", "--stdin-filename", "{rel}", "-"]), ("black", ["-q", "-"])]),
+    (("js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "css", "scss", "less", "json", "jsonc", "json5", "md",
+      "markdown", "mdx", "html", "htm", "vue", "svelte", "astro", "yaml", "yml", "graphql", "gql", "hbs", "handlebars"),
+     [("prettier", ["--stdin-filepath", "{rel}"]), ("biome", ["format", "--stdin-file-path={rel}"])]),
+    (("go",), [("gofmt", [])]),
+    (("rs",), [("rustfmt", ["--emit", "stdout", "--edition", "2021"])]),
+    (("sh", "bash", "zsh", "ksh"), [("shfmt", ["-filename", "{rel}"])]),
+    (("c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx", "m", "mm", "java", "proto", "cs", "cu"),
+     [("clang-format", ["--assume-filename={rel}"])]),
+    (("swift",), [("swift-format", ["format"]), ("swiftformat", ["stdin", "--quiet"])]),
+    (("kt", "kts"), [("ktfmt", ["-"]), ("ktlint", ["--stdin", "-F", "--log-level=none"])]),
+    (("rb", "rake", "gemspec"), [("rufo", ["-x"]), ("rubocop", ["-a", "--stdin", "{rel}", "--stderr", "-f", "q"])]),
+    (("php",), [("php-cs-fixer", ["fix", "--quiet", "-"])]),
+    (("lua",), [("stylua", ["-"])]),
+    (("toml",), [("taplo", ["fmt", "-"])]),
+    (("tf", "tfvars", "hcl"), [("terraform", ["fmt", "-"])]),
+    (("zig",), [("zig", ["fmt", "--stdin"])]),
+    (("ex", "exs"), [("mix", ["format", "-"])]),
+    (("dart",), [("dart", ["format", "--output=show"])]),
+    (("sql",), [("sqlfluff", ["fix", "-", "--dialect", "ansi", "-q"]), ("pg_format", ["-"])]),
+    (("xml", "plist", "svg"), [("xmllint", ["--format", "-"])]),
+    (("nix",), [("nixfmt", [])]),
+    (("hs",), [("ormolu", ["--stdin-input-file", "{rel}"])]),
+    (("ml", "mli"), [("ocamlformat", ["--name={rel}", "-"])]),
+    (("scala", "sc"), [("scalafmt", ["--stdin"])]),
+    (("cmake",), [("cmake-format", ["-"])]),
+]
+
+
+def _formatter_for(ext):
+    for exts, tools in FORMATTERS:
+        if ext in exts:
+            return tools
+    return []
+
+
+def _find_tool(root, name):
+    for d in ("node_modules/.bin", ".venv/bin", "venv/bin", "vendor/bin", "bin"):
+        p = os.path.join(root, d, name)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return shutil.which(name)
+
+
 def format(root, path, text):
-    """Format an unsaved buffer with the repo's own Prettier or ruff, if installed. Never writes."""
+    """Format an unsaved buffer with the formatter for its language (see FORMATTERS), the repo's own copy first.
+    Never writes. Without any formatter installed, JSON is still tidied with Python's own; otherwise the text comes
+    back as it was, with the tool to install."""
     root = _root(root)
     _full, rel = _in_repo(root, path)
     if not isinstance(text, str):
         return {"text": text, "formatted": False}
     base = rel.rsplit("/", 1)[-1]
-    ext = base.rsplit(".", 1)[-1].lower() if "." in base else ""
-    if ext in ("py", "pyw"):
-        ruff = shutil.which("ruff")
-        if not ruff:
-            return {"text": text, "formatted": False}
+    ext = base.rsplit(".", 1)[-1].lower() if "." in base else base.lower()
+    tools = _formatter_for(ext)
+    if not tools and base.lower() in ("dockerfile", "makefile", "cmakelists.txt"):
+        tools = _formatter_for("cmake") if base.lower() == "cmakelists.txt" else []
+    tried = False
+    for name, args in tools:
+        exe = _find_tool(root, name)
+        if not exe:
+            continue
+        tried = True
         try:
-            p = _run([ruff, "format", "--stdin-filename", rel, "-"], root, text.encode("utf-8"), 10)
-            if p.returncode:
-                p = _run([ruff, "format", "-"], root, text.encode("utf-8"), 10)
+            p = _run([exe] + [a.replace("{rel}", rel) for a in args], root, text.encode("utf-8"), 15)
         except (OSError, subprocess.SubprocessError):
-            return {"text": text, "formatted": False, "error": "ruff couldn't format that file"}
-        if p.returncode != 0:
-            return {"text": text, "formatted": False, "error": "ruff couldn't format that file"}
-        return {"text": p.stdout.decode("utf-8", "replace"), "formatted": True, "formatter": "ruff"}
-    if ext not in PRETTIER_EXTS:
-        return {"text": text, "formatted": False}
-    local = os.path.join(root, "node_modules", ".bin", "prettier")
-    prettier = local if os.path.isfile(local) and os.access(local, os.X_OK) else shutil.which("prettier")
-    if not prettier:
-        return {"text": text, "formatted": False, "missing": "prettier"}
-    try:
-        p = _run([prettier, "--stdin-filepath", rel], root, text.encode("utf-8"), 10)
-    except (OSError, subprocess.SubprocessError):
-        return {"text": text, "formatted": False, "error": "Prettier couldn't format that file"}
-    if p.returncode != 0:
-        return {"text": text, "formatted": False, "error": "Prettier couldn't format that file"}
-    return {"text": p.stdout.decode("utf-8", "replace"), "formatted": True, "formatter": "prettier"}
+            continue
+        out = p.stdout.decode("utf-8", "replace")
+        if p.returncode == 0 and out.strip():
+            return {"text": out, "formatted": True, "formatter": name}
+    if ext in ("json", "jsonc") and not tried:  # no Prettier: tidy JSON with Python's own (keeps key order)
+        try:
+            out = json.dumps(json.loads(text), indent=2, ensure_ascii=False) + ("\n" if text.endswith("\n") else "")
+            return {"text": out, "formatted": True, "formatter": "json"}
+        except ValueError:
+            return {"text": text, "formatted": False, "error": "That JSON doesn't parse, so it wasn't formatted"}
+    if tools and not tried:
+        return {"text": text, "formatted": False, "missing": tools[0][0]}
+    if tried:
+        return {"text": text, "formatted": False, "error": "%s couldn't format this file (check it for syntax errors)"
+                % tools[0][0]}
+    return {"text": text, "formatted": False}
 
 # ---------------------------------------------------------------- go to definition / references
 DEF_PATTERNS = {

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quick Ask</title>
+<link rel="stylesheet" href="/assets/quick.css">
+</head>
+<body>
+<form class="qa" id="qa" autocomplete="off">
+  <div class="qa-top">
+    <span class="qa-logo" aria-hidden="true">LFG</span>
+    <label class="qa-repo-l" for="qa-repo">in</label>
+    <select id="qa-repo" class="qa-repo" aria-label="Project"></select>
+    <span class="qa-grow"></span>
+    <span class="qa-hint"><kbd>↵</kbd> ask · <kbd>⇧↵</kbd> new line · <kbd>esc</kbd> close</span>
+  </div>
+  <div class="qa-row">
+    <textarea id="qa-text" class="qa-text" rows="1" placeholder="Ask Claude about this project…" aria-label="Question"></textarea>
+    <button id="qa-send" class="qa-send" type="submit" aria-label="Ask" disabled>↑</button>
+  </div>
+  <div class="qa-msg" id="qa-msg" role="status" aria-live="polite"></div>
+</form>
+<script src="/assets/quick.js"></script>
+</body>
+</html>

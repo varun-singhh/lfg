@@ -2,6 +2,7 @@ mod dialogs;
 mod engine;
 mod notifications;
 mod spark;
+mod quick;
 mod spaces;
 mod tray;
 mod workspaces;
@@ -42,7 +43,10 @@ fn main() {
             close_workspace,
             list_workspaces,
             next_workspace_tab,
-            previous_workspace_tab
+            previous_workspace_tab,
+            quick::quick_hide,
+            quick::quick_resize,
+            quick::quick_open
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -227,7 +231,6 @@ fn install_menu(app: &AppHandle) -> tauri::Result<()> {
                 }
             }
             "quick-ask" => {
-                tray::show_window(app);
                 tray::quick_ask(app);
             }
             action => send_shortcut(app, action),
@@ -324,7 +327,6 @@ fn register_shortcuts(app: &AppHandle) -> tauri::Result<()> {
         .global_shortcut()
         .on_shortcut(shortcut, |app, _shortcut, event| {
             if event.state == ShortcutState::Pressed {
-                tray::show_window(app);
                 tray::quick_ask(app);
             }
         });
@@ -379,6 +381,9 @@ fn start_status_thread(app: AppHandle) {
                     usage_series: floats(d.get("usage").and_then(|u| u.get("series"))),
                     usage_today: d.get("usage").and_then(|u| u.get("today")).and_then(|v| v.as_f64()).unwrap_or(0.0),
                     usage_week: d.get("usage").and_then(|u| u.get("week")).and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    limit_session_left: d.pointer("/limits/windows/five_hour/left").and_then(|v| v.as_f64()),
+                    limit_week_left: d.pointer("/limits/windows/seven_day/left").and_then(|v| v.as_f64()),
+                    limit_resets_at: d.pointer("/limits/windows/five_hour/resets_at").and_then(|v| v.as_f64()).unwrap_or(0.0),
                     awake: d
                         .get("power")
                         .and_then(|p| p.get("active"))
@@ -392,7 +397,22 @@ fn start_status_thread(app: AppHandle) {
                 }
                 // Desktop notifications only for what waits on the person, and memory alerts.
                 if pref("notifications").unwrap_or(true) && status.needs_you > last_needs_you {
-                    notifications::needs_you(&app, status.needs_you);
+                    // Open the session that is waiting, not the overview.
+                    match d.get("need").filter(|n| n.is_object()) {
+                        Some(n) => {
+                            let title = text(n, "headline", "A session needs you");
+                            let detail = text(n, "detail", "");
+                            let body = if status.needs_you > 1 {
+                                format!("{detail}{}{} things wait for you", if detail.is_empty() { "" } else { " · " }, status.needs_you)
+                            } else if detail.is_empty() {
+                                "Click to open the session".to_string()
+                            } else {
+                                detail
+                            };
+                            notifications::notify(&app, &title, &body, "", &text(n, "repo", ""), &text(n, "href", "#sessions"));
+                        }
+                        None => notifications::needs_you(&app, status.needs_you),
+                    }
                 }
                 last_needs_you = status.needs_you;
                 if pref("memory_alerts").unwrap_or(true) {

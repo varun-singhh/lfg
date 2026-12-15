@@ -1576,6 +1576,42 @@ class PrReviewTest(unittest.TestCase):
         PR.remove_comment(rid, 1, y2)
         self.assertNotIn(y2, [x["id"] for x in PR._read(rid, 1, "draft.json", {})["comments"]])
 
+    def test_post_recovers_from_githubs_usual_refusals(self):
+        PR, rid, root = self.PR, self.rid, self.root
+        PR.start(rid, root, 1)
+        C.write_json(os.path.join(PR.folder(rid, 1), "draft.json"), {
+            "summary": "Fine.", "event": "REQUEST_CHANGES",
+            "comments": [{"id": "C1", "path": "a.py", "line": 4, "body": "Name this.", "include": True}]})
+        sent = []
+
+        def gh(*replies):
+            it = iter(replies)
+
+            def fake(root, *a, **k):
+                sent.append(json.loads(k["input"]))
+                code, out = next(it)
+                return subprocess.CompletedProcess([], code, out, "")
+            return fake
+        own = json.dumps({"message": "Unprocessable Entity",
+                          "errors": ["Review Can not request changes on your own pull request"]})
+        moved = json.dumps({"message": "Unprocessable Entity",
+                            "errors": ["Pull request review thread line must be part of the diff"]})
+        ok = json.dumps({"html_url": "https://github.com/o/app/pull/1#r9"})
+        with mock.patch.object(PR, "_gh", gh((1, own), (1, moved), (0, ok))):
+            r = PR.post(rid, root, 1)
+        self.assertEqual([x["event"] for x in sent], ["REQUEST_CHANGES", "COMMENT", "COMMENT"])
+        self.assertNotIn("comments", sent[2])
+        self.assertIn("`a.py:4`", sent[2]["body"])
+        self.assertEqual(len(r["notes"]), 2)
+        meta = C.read_json(os.path.join(PR.folder(rid, 1), "meta.json"))
+        meta.pop("posted")
+        C.write_json(os.path.join(PR.folder(rid, 1), "meta.json"), meta)
+        pending = json.dumps({"message": "Unprocessable Entity",
+                              "errors": ["User can only have one pending review per pull request"]})
+        with mock.patch.object(PR, "_gh", gh((1, pending))), self.assertRaises(PR.Invalid) as e:
+            PR.post(rid, root, 1)
+        self.assertIn("unsubmitted review", str(e.exception))
+
     def test_posted_comments_lead_with_their_severity(self):
         PR, rid, root = self.PR, self.rid, self.root
         PR.start(rid, root, 1)
@@ -2674,6 +2710,56 @@ class ClaudeSessionsTest(unittest.TestCase):
             with self.assertRaises(CS.Invalid):
                 CS.start("r1", self.root, "   ")
 
+
+    def test_stop_answers_open_prompts_and_ends_a_claude_that_wont_stop(self):
+        CS = self.CS
+        fake = os.path.join(self.root, "claude")
+        C.write_text(fake, FAKE_CLAUDE)
+        os.chmod(fake, 0o755)
+        log = os.path.join(self.root, "fake.log")
+        with mock.patch.object(C, "which", lambda n: fake if n == "claude" else None), \
+                mock.patch.dict(os.environ, {"FAKE_LOG": log}), mock.patch.object(CS, "PROJECTS", self.proj):
+            sid = CS.start("r1", self.root, "Write x.txt", mode="default")["id"]
+            live = CS._LIVE[sid]
+            for _ in range(100):
+                if live.pending:
+                    break
+                time.sleep(0.05)
+            live.interrupt()  # Claude waits on a permission prompt: Stop says no, and the turn ends
+            for _ in range(100):
+                if live.state == "idle":
+                    break
+                time.sleep(0.05)
+            self.assertEqual((live.state, live.pending), ("idle", {}))
+            self.assertEqual(json.loads(open(log).read().splitlines()[-1])["allowed"], False)
+            live.stop()
+        # A Claude Code that ignores the interrupt (a stuck tool) is ended after the grace period.
+        hang = os.path.join(self.root, "claude-hang")
+        C.write_text(hang, FAKE_CLAUDE.replace(
+            'elif ev.get("type") == "user":',
+            'elif ev.get("type") == "user":\n'
+            '        import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN)\n'
+            '        out({"type": "assistant", "message": {"content": [{"type": "text", "text": "busy"}]}})\n'
+            '        time.sleep(60)\n    elif False:'))
+        os.chmod(hang, 0o755)
+        with mock.patch.object(C, "which", lambda n: hang if n == "claude" else None), \
+                mock.patch.dict(os.environ, {"FAKE_LOG": log}), mock.patch.object(CS, "PROJECTS", self.proj), \
+                mock.patch.object(CS.Live, "STOP_GRACE", 1):
+            sid = CS.start("r1", self.root, "Do a long thing", mode="default")["id"]
+            live = CS._LIVE[sid]
+            for _ in range(100):
+                if live.state == "working":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(live.state, "working")
+            live.interrupt()
+            for _ in range(160):
+                if live.state == "ended":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(live.state, "ended")
+            self.assertIsNotNone(live.proc.poll())
+            self.assertIn("ended it", live.error)
 
     def test_rewound_turns_compaction_and_images_read_like_claude_code_shows_them(self):
         CS, sid = self.CS, "77777777-2222-3333-4444-555555555555"
