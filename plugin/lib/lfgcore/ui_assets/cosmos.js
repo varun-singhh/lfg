@@ -13,7 +13,8 @@
   function colors() {
     const cs = getComputedStyle(document.documentElement);
     const dark = document.documentElement.dataset.mode === "dark";
-    return { accent: cs.getPropertyValue("--blue").trim() || "#3b82f6", page: cs.getPropertyValue("--page").trim() || "#111",
+    const luxe = location.pathname === "/luxe" || document.documentElement.classList.contains("luxe-embed");  // Luxe's sky is always silver
+    return { accent: luxe ? "#c3c7cf" : cs.getPropertyValue("--blue").trim() || "#3b82f6", page: cs.getPropertyValue("--page").trim() || "#111",
       ink: dark ? "255,255,255" : "15,23,42", dark };
   }
   function rgba(hex, a) {

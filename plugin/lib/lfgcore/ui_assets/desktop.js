@@ -135,6 +135,28 @@
     } catch (err) { /* browser mode or older shell */ }
   })();
 
+  /* ---------------------------------------------------------------- edition: Lite ↔ Luxe
+   The desktop app opens in the edition the person chose (Luxe by default). The top-bar button switches without
+   restarting the engine: sessions and terminals keep running. The choice is saved in the engine and mirrored
+   in this browser's localStorage so the browser banner stops offering it. */
+  const edition = () => ((window.__LFG_DESKTOP_INFO__ && window.__LFG_DESKTOP_INFO__.edition) || "luxe");
+  async function setEdition(to) {
+    if (to !== "lite" && to !== "luxe") return;
+    try {
+      await desktopSave("desktop_preferences", { values: { edition: to } });
+      try { localStorage.setItem("lfg.edition", to); localStorage.removeItem("lfg.luxe.offer"); } catch (e) { /* private */ }
+      location.href = to === "luxe" ? "/luxe" : "/?lite";
+    } catch (e) {
+      toast("Couldn't switch edition: " + (e.message || e));
+    }
+  }
+  window.__LFG_EDITION__ = { get: edition, set: setEdition };
+  if (window.location.pathname === "/luxe") {
+    try { localStorage.setItem("lfg.edition", "luxe"); } catch (e) { /* private */ }
+  } else if (new URLSearchParams(location.search).has("lite")) {
+    try { localStorage.setItem("lfg.edition", "lite"); } catch (e) { /* private */ }
+  }
+
   function mount() {
     const top = $(".topbar");
     if (!top || $("#ws-new-btn")) return;
@@ -147,6 +169,17 @@
     t.innerHTML = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>New tab</span>';
     t.addEventListener("click", () => openWorkspaceDialog("", ""));
     top.insertBefore(t, $("#term-btn", top) || $(".bell", top) || null);
+    // The premium switch: Lite -> Luxe. In Luxe, the mirror button goes back to Lite.
+    if (window.location.pathname !== "/luxe") {
+      const b = document.createElement("button");
+      b.id = "luxe-switch";
+      b.type = "button";
+      b.className = "luxe-switch";
+      b.title = "Try LFG Luxe: the editor-centred workspace";
+      b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5c.5 4.6 2.9 7 9.5 9.5-6.6 2.5-9 4.9-9.5 9.5-.5-4.6-2.9-7-9.5-9.5 6.6-2.5 9-4.9 9.5-9.5Z"/></svg><span>Try LFG Luxe</span>';
+      b.addEventListener("click", () => setEdition("luxe"));
+      top.insertBefore(b, t);
+    }
     document.body.classList.add("lfg-desktop");
   }
 

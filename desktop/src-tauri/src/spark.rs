@@ -128,3 +128,18 @@ mod tests {
         }
     }
 }
+
+/// A horizontal meter: `left` (0..=1) of the bar filled, like the battery level in Control Center.
+pub fn meter(left: Option<f64>, color: Rgb) -> Vec<u8> {
+    let (w, h) = (W as usize, H as usize);
+    let mut px = vec![0u8; w * h * 4];
+    let (top, bot, pad) = (h / 2 - 5, h / 2 + 5, 3usize);
+    let fill = left.map(|f| pad + ((w - 2 * pad) as f64 * f.clamp(0.0, 1.0)).round() as usize);
+    for y in top..bot {
+        for x in pad..w - pad {
+            let on = fill.is_some_and(|f| x < f);
+            blend(&mut px, w, x, y, color, if on { 0.9 } else { 0.16 });
+        }
+    }
+    px
+}

@@ -28,7 +28,14 @@ pub struct TrayStatus {
     pub usage_series: Vec<f64>,
     pub usage_today: f64,
     pub usage_week: f64,
+    /// Plan limits Claude Code last reported: percent left in the five-hour session window and the week.
+    pub limit_session_left: Option<f64>,
+    pub limit_week_left: Option<f64>,
+    /// When the session window resets (Unix seconds; 0 when unknown).
+    pub limit_resets_at: f64,
     pub awake: bool,
+    /// Luxe or Lite, from the engine's `desktop_status`.
+    pub edition: String,
 }
 
 impl Default for TrayStatus {
@@ -45,7 +52,11 @@ impl Default for TrayStatus {
             usage_series: vec![],
             usage_today: 0.0,
             usage_week: 0.0,
+            limit_session_left: None,
+            limit_week_left: None,
+            limit_resets_at: 0.0,
             awake: false,
+            edition: crate::edition::LUXE.into(),
         }
     }
 }
@@ -59,6 +70,7 @@ struct Rows {
     usage: IconMenuItem,
     wake: MenuItem,
     sleep: MenuItem,
+    edition: MenuItem,
 }
 
 thread_local! {
@@ -78,17 +90,20 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let usage = IconMenuItem::with_id("usage", &l.usage, true, Some(l.usage_icon()), None);
     let wake = item("wake", l.wake, !s.awake);
     let sleep = item("sleep", "Allow Sleep Now", s.awake);
+    let edition = item("edition", &l.edition, true);
     let menu = Menu::new();
     let sep = PredefinedMenuItem::separator;
     menu.append_items(&[
         &header, &needs, &sep(), &memory, &usage, &sep(),
-        &item("open", "Open LFG", true), &item("overview", "Overview", true),
+        &item("check-limits", "Check Limits Now", true), &sep(),
+        &item("open", "Open LFG", true),
         &item("quick", "Quick Ask   ⌘⇧Space", true), &item("new-workspace", "Open Repo in New Tab…", true), &sep(),
+        &edition, &sep(),
         &wake, &sleep, &item("activity", "Open Activity Monitor", true), &sep(),
         &item("quit", "Quit LFG", true),
     ]).map_err(|e| tauri::Error::Anyhow(e.into()))?;
     let ns_menu = menu.ns_menu() as usize;
-    ROWS.with(|r| *r.borrow_mut() = Some(Rows { _menu: menu, header, needs, memory, usage, wake, sleep }));
+    ROWS.with(|r| *r.borrow_mut() = Some(Rows { _menu: menu, header, needs, memory, usage, wake, sleep, edition }));
 
     let icon = Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
     let tray = TrayIconBuilder::with_id(TRAY_ID)
@@ -123,18 +138,20 @@ fn attach_native_menu(item: Option<objc2::rc::Retained<objc2_app_kit::NSStatusIt
 fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
     match id {
         "open" => open_page(app, "sessions"),
-        "needs" | "overview" => open_page(app, "inbox"),
+        "needs" => open_page(app, "inbox"),
         "memory" => open_page(app, "power"),
         "usage" => open_page(app, "usage"),
-        "quick" => {
-            show_window(app);
-            quick_ask(app);
-        }
+        "check-limits" => engine_post_async(app, "/api/save/desktop_check_limits", "{}"),
+        "quick" => quick_ask(app),
         "new-workspace" => {
             show_window(app);
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.eval("window.dispatchEvent(new CustomEvent('lfg-open-workspace'))");
             }
+        }
+        "edition" => {
+            crate::edition::toggle(app);
+            crate::refresh_edition_menu(app);
         }
         "wake" => engine_post_async(app, "/api/save/desktop_keep_awake_for", r#"{"minutes":60}"#),
         "sleep" => engine_post_async(app, "/api/save/desktop_allow_sleep", "{}"),
@@ -154,6 +171,7 @@ struct Labels {
     memory: String,
     usage: String,
     wake: &'static str,
+    edition: &'static str,
     mem_rgba: Vec<u8>,
     usage_rgba: Vec<u8>,
 }
@@ -188,14 +206,32 @@ fn labels(s: &TrayStatus) -> Labels {
         } else {
             format!("Memory  {level}{trend}")
         },
-        usage: if s.usage_series.is_empty() {
-            "Claude usage  adding up…".to_string()
-        } else {
-            format!("Claude usage  ${:.2} today · ${:.0} this week", s.usage_today, s.usage_week)
+        usage: match s.limit_session_left {
+            None => "Session limit  not known yet · Check Limits Now".to_string(),
+            Some(left) => {
+                let resets = s.limit_resets_at - now_secs();
+                let when = if resets <= 0.0 {
+                    String::new()
+                } else if resets < 3600.0 {
+                    format!(" · resets in {}m", (resets / 60.0).ceil())
+                } else {
+                    format!(" · resets in {}h {}m", (resets / 3600.0).floor(), ((resets % 3600.0) / 60.0).floor())
+                };
+                let week = s.limit_week_left.map(|w| format!(" · week {w:.0}% left")).unwrap_or_default();
+                format!("Session limit  {left:.0}% left{when}{week}")
+            }
         },
         wake: if s.awake { "Keeping Mac Awake ✓" } else { "Keep Mac Awake for 1 Hour" },
+        edition: if s.edition == crate::edition::LUXE { "Switch to LFG Lite" } else { "Switch to LFG Luxe" },
         mem_rgba: spark::draw(&s.memory_series, Some(1.0), mem_color),
-        usage_rgba: spark::draw(&s.usage_series, None, spark::BLUE),
+        usage_rgba: spark::meter(
+            s.limit_session_left.map(|l| l / 100.0),
+            match s.limit_session_left {
+                Some(l) if l < 10.0 => spark::RED,
+                Some(l) if l < 30.0 => spark::AMBER,
+                _ => spark::BLUE,
+            },
+        ),
     }
 }
 
@@ -231,6 +267,7 @@ pub fn refresh(app: &AppHandle, s: &TrayStatus) {
                 r.wake.set_text(l.wake);
                 r.wake.set_enabled(!st.awake);
                 r.sleep.set_enabled(st.awake);
+                r.edition.set_text(l.edition);
             }
         });
     });
@@ -255,6 +292,10 @@ pub fn refresh(app: &AppHandle, s: &TrayStatus) {
     }
 }
 
+fn now_secs() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
 fn open_page<R: Runtime>(app: &AppHandle<R>, page: &str) {
     show_window(app);
     if let Some(w) = app.get_webview_window("main") {
@@ -276,9 +317,7 @@ pub fn show_window<R: Runtime>(app: &AppHandle<R>) {
 }
 
 pub fn quick_ask<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.eval("window.dispatchEvent(new CustomEvent('lfg-quick-ask'))");
-    }
+    crate::quick::show(app);
 }
 
 /// Copy the engine's address, release the lock, and call it off the main thread so the menu never stalls.

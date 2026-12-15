@@ -289,6 +289,23 @@ class EditorFormatTest(unittest.TestCase):
         self.assertEqual(js["missing"], "prettier")
         self.assertEqual(js["text"], "const x=1\n")
 
+    def test_format_on_save_covers_other_languages(self):
+        from unittest import mock
+        tool = os.path.join(self.root, "bin", "gofmt")  # the repo's own copy wins over PATH
+        os.makedirs(os.path.dirname(tool), exist_ok=True)
+        with open(tool, "w") as fh:
+            fh.write("#!/bin/sh\ntr -s ' '\n")
+        os.chmod(tool, 0o755)
+        with mock.patch.object(E.shutil, "which", return_value=None):
+            go = E.format(self.root, "main.go", "package  main\n")
+            js = E.format(self.root, "data.json", '{"b": 1,   "a": [1,2]}\n')
+            rs = E.format(self.root, "lib.rs", "fn  main(){}\n")
+            txt = E.format(self.root, "notes.txt", "hi\n")
+        self.assertEqual((go["formatted"], go["formatter"], go["text"]), (True, "gofmt", "package main\n"))
+        self.assertEqual(js["text"], '{\n  "b": 1,\n  "a": [\n    1,\n    2\n  ]\n}\n')  # Python's own, order kept
+        self.assertEqual(rs["missing"], "rustfmt")
+        self.assertEqual((txt["formatted"], txt.get("missing")), (False, None))
+
 
 if __name__ == "__main__":
     unittest.main()

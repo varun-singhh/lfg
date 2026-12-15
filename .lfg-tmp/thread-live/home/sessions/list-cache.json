@@ -1,0 +1,19 @@
+{
+  "/Users/varun/.claude/projects/-Users-varun-lfg--lfg-tmp-thread-live-repo/083adb1f-9d15-4a6d-a7e6-5e4f1411aa06.jsonl": {
+    "key": "v10:/Users/varun/.claude/projects/-Users-varun-lfg--lfg-tmp-thread-live-repo/083adb1f-9d15-4a6d-a7e6-5e4f1411aa06.jsonl:1797330067:174784",
+    "title": "Explain this change: what it does, why, and anything risky about it. About my uncommitted \u2026",
+    "renamed": null,
+    "worktree_name": null,
+    "branch": "master",
+    "entry": "sdk-cli",
+    "model": null,
+    "skills": [],
+    "updated": "2026-12-15T10:16:31.148Z",
+    "cost": 0.0,
+    "worktree": false,
+    "files": 0,
+    "issues": [],
+    "wt_used": [],
+    "wt_made": []
+  }
+}

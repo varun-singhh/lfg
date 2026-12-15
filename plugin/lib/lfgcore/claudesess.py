@@ -304,6 +304,138 @@ BUILTIN = {"compact", "clear", "context", "cost", "model", "rewind", "resume", "
            "status", "permissions", "agents", "mcp", "hooks", "login", "logout", "doctor", "export", "branch"}
 
 
+# Claude Code's own commands that work in a session LFG runs, with what they do (the `/` menu shows them).
+CLAUDE_COMMANDS = {
+    "compact": "Summarize the conversation so far to free up context (add instructions after it)",
+    "context": "Show what's using the context window",
+    "cost": "Show what this session has cost",
+    "init": "Write a CLAUDE.md for this project",
+    "review": "Review a pull request",
+    "security-review": "Review the pending changes on this branch for security issues",
+    "pr-comments": "Get the comments on a GitHub pull request",
+    "release-notes": "Show Claude Code's release notes",
+    "todos": "List the current todo items",
+    "clear": "Start over with an empty conversation",
+    "memory": "Show the CLAUDE.md memory files in use",
+    "mcp": "Show the MCP servers and their status",
+    "agents": "List the subagents available",
+    "add-dir": "Add another folder Claude may work in",
+    "export": "Export the conversation",
+    "usage": "Show plan usage limits",
+}
+
+
+# ---------------------------------------------------------------- plan limits (for the menu-bar item)
+def _limits_path():
+    return C.lfg_path("state", "claude-limits.json")
+
+
+def save_limits(info):
+    """Keep the plan's usage windows Claude Code reports with each reply (rate_limit_event): for the five-hour session
+    window and the week, how much is used and when it resets."""
+    wins = info.get("unifiedWindows") if isinstance(info.get("unifiedWindows"), dict) else {}
+    if not wins and info.get("rateLimitType"):
+        wins = {info["rateLimitType"]: {"utilization": info.get("utilization"), "resetsAt": info.get("resetsAt"),
+                                        "status": info.get("status")}}
+    out = {}
+    for name, w in wins.items():
+        if not isinstance(w, dict):
+            continue
+        u = w.get("utilization")
+        if isinstance(u, (int, float)):
+            used = u * 100 if u <= 1 else u
+            r = w.get("resetsAt")
+            out[str(name)] = {"used": round(min(100.0, max(0.0, used)), 1),
+                              "resets_at": (r / 1000 if isinstance(r, (int, float)) and r > 1e11 else r),
+                              "status": str(w.get("status") or "")}
+    if out:
+        C.ensure_dir(os.path.dirname(_limits_path()))
+        C.write_json(_limits_path(), {"at": time.time(), "windows": out, "status": str(info.get("status") or "")})
+
+
+def limits():
+    """The last plan limits seen, with how old they are; a window whose reset time passed starts again at 0."""
+    d = C.read_json(_limits_path(), None)
+    if not isinstance(d, dict) or not isinstance(d.get("windows"), dict):
+        return {"known": False}
+    now, wins = time.time(), {}
+    for name, w in d["windows"].items():
+        w = dict(w)
+        if isinstance(w.get("resets_at"), (int, float)) and w["resets_at"] <= now:
+            w.update(used=0.0, reset=True)
+        w["left"] = round(100 - (w.get("used") or 0), 1)
+        wins[name] = w
+    return {"known": True, "at": d.get("at"), "age": int(now - (d.get("at") or now)), "windows": wins}
+
+
+def check_limits():
+    """Ask Claude Code for the current limits: one tiny reply from the smallest model (it counts, a little, against
+    the same limits). Only when the user clicks Check now."""
+    exe = C.which("claude")
+    if not exe:
+        raise Invalid("Claude Code isn't installed")
+    from . import prreview as PR
+    env, _via = PR._child_env(C.HOME)
+    try:
+        p = subprocess.run([exe, "-p", "--model", "haiku", "--output-format", "stream-json", "--verbose",
+                            "--max-turns", "1", "Reply with just: ok"], cwd=C.HOME, env=env, text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=90)
+    except (OSError, subprocess.TimeoutExpired):
+        raise Invalid("Claude Code didn't answer") from None
+    for line in (p.stdout or "").splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if ev.get("type") == "rate_limit_event":
+            save_limits(ev.get("rate_limit_info") or {})
+    return limits()
+
+
+def _commands_path():
+    return C.lfg_path("state", "claude-commands.json")
+
+
+def _remember_commands(names):
+    names = sorted({str(n).lstrip("/") for n in names if isinstance(n, str) and n.strip()})[:500]
+    if names and names != (C.read_json(_commands_path(), []) or []):
+        C.ensure_dir(os.path.dirname(_commands_path()))
+        C.write_json(_commands_path(), names)
+
+
+def _command_files(folder, group):
+    """Custom slash commands: one Markdown file per command (sub-folders give prefix:name), description from the
+    front matter or the first line."""
+    out = []
+    for path in glob.glob(os.path.join(folder, "**", "*.md"), recursive=True)[:300]:
+        rel = os.path.relpath(path, folder)[:-3].replace(os.sep, ":")
+        try:
+            head = C.read_text(path)[:2000]
+        except OSError:
+            continue
+        m = re.search(r"^description:\s*(.+)$", head, re.M)
+        desc = (m.group(1) if m else re.sub(r"^---.*?---\s*", "", head, flags=re.S).strip().split("\n")[0])
+        out.append({"v": "/" + rel, "d": _one_line(desc.strip("\"' "))[:160], "g": group})
+    return out
+
+
+def commands(root=None):
+    """Every slash command a session can take besides skills: your commands (~/.claude/commands), the project's
+    (.claude/commands), and Claude Code's own, from the list Claude Code last reported plus the known ones."""
+    out = _command_files(os.path.join(C.HOME, ".claude", "commands"), "Your commands")
+    if root:
+        out += _command_files(os.path.join(root, ".claude", "commands"), "This project's commands")
+    have = {x["v"] for x in out}
+    reported = C.read_json(_commands_path(), []) or []
+    for name in sorted(set(CLAUDE_COMMANDS) | set(reported)):  # the page leaves out any that are skills already
+        if "/" + name in have:
+            continue
+        plugin = ":" in name
+        desc = CLAUDE_COMMANDS.get(name, "Plugin command" if plugin else "Claude Code command")
+        out.append({"v": "/" + name, "d": desc, "g": "Plugin commands" if plugin else "Claude Code"})
+    return {"commands": out}
+
+
 def _human(ev):
     """Is this user line a prompt somebody typed (text or an image), not a tool result or Claude Code's own?"""
     c = (ev.get("message") or {}).get("content")
@@ -451,7 +583,7 @@ def read(path, limit=MAX_ITEMS):
                                 "label": _one_line(str(inp.get("description") or inp.get("command") or
                                                        c.get("name")))[:120],
                                 "type": inp.get("subagent_type"), "background": bool(inp.get("run_in_background")),
-                                "status": "running", "started": ts}
+                                "status": "running", "started": ts, "at": len(items)}
                         if c.get("name") in ("TaskStop", "KillShell", "KillBash"):
                             stops.add(str(inp.get("task_id") or inp.get("shell_id") or inp.get("id") or ""))
                         _wt_tool(meta, c.get("name"), inp)
@@ -468,9 +600,12 @@ def read(path, limit=MAX_ITEMS):
             meta["additions"] += it.pop("adds", 0)
             meta["deletions"] += it.pop("dels", 0)
     meta["issues"] = _issues(" ".join(str(x or "") for x in (meta["branch"], meta["title"], meta["first"])))
+    last_me = max([i for i, it in enumerate(items) if it.get("k") in ("me", "skill")] or [-1])
     for a in acts.values():
         if a["status"] == "running" and a.get("task") and a["task"] in stops:
             a["status"] = "stopped"
+        elif a["status"] == "running" and not a["background"] and a.get("at", 0) < last_me:
+            a["status"] = "stopped"  # you wrote again after it, and it never reported back: that turn was stopped
     meta["activity"] = list(acts.values())
     return items[-limit:], meta
 
@@ -528,7 +663,7 @@ def _epoch(ts):
         return None
 
 
-def activity(path, acts, live):
+def activity(path, acts, live, turn=True):
     """What this session has running besides the conversation: subagents and background commands, each with what
     it's doing now (from the subagent's own transcript in <session>/subagents/). Running work, plus what finished in
     the last 20 minutes. When LFG isn't running the session and nothing has been written for 15 minutes, running is
@@ -545,22 +680,28 @@ def activity(path, acts, live):
         a = dict(a)
         jp = subs.get(a["id"])
         if jp and os.path.exists(jp):
-            steps, last = 0, None
+            steps, last, finished = 0, None, False
             with open(jp, "rb") as fh:
                 for raw in fh:
                     try:
                         ev = json.loads(raw)
                     except ValueError:
                         continue
+                    if ev.get("type") == "assistant":
+                        finished = (ev.get("message") or {}).get("stop_reason") == "end_turn"
                     for c in ((ev.get("message") or {}).get("content") or []) if ev.get("type") == "assistant" else []:
                         if isinstance(c, dict) and c.get("type") == "tool_use":
                             steps, last = steps + 1, _short_input(c.get("name"), c.get("input"))
             a.update(steps=steps, now=last, touched=os.path.getmtime(jp))
+            if a["status"] == "running" and finished:
+                a.update(status="done", ended=a.get("ended") or C.now_iso())  # its own transcript says it's done
             newest = max(newest, a["touched"])
         out.append(a)
     quiet = not live and newest and time.time() - newest > 900
     keep, cutoff = [], time.time() - 1200
     for a in out:
+        if a["status"] == "running" and live and not turn and not a.get("background"):
+            a.update(status="stopped", ended=a.get("ended") or C.now_iso())  # LFG's turn is over: it can't be running
         if a["status"] == "running":
             if quiet:
                 a["status"] = "quiet"
@@ -776,7 +917,7 @@ class Live:
         self.sid, self.rid, self.root, self.model, self.mode, self.title = sid, rid, root, model, mode, title
         self.state, self.pending, self.allowed = "starting", {}, set()
         self.started, self.cost, self.error, self.queued = C.now_iso(), None, None, []
-        self._branch, self._replies = (0, ""), {}
+        self._branch, self._replies, self._turns = (0, ""), {}, 0
         from . import prreview as PR
         env, self.via = PR._child_env(root)
         env["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] = "1"  # so Rewind can put files back, as in the terminal
@@ -828,11 +969,16 @@ class Live:
                     box[0].set()
             elif t == "system" and ev.get("subtype") == "init":
                 self.model = ev.get("model") or self.model
+                if isinstance(ev.get("slash_commands"), list):  # what this Claude Code accepts: keep it for the menu
+                    _remember_commands(ev["slash_commands"])
                 if self.state == "starting":
                     self.state = "idle"
+            elif t == "rate_limit_event":
+                save_limits(ev.get("rate_limit_info") or {})
             elif t == "assistant" and self.state in ("starting", "idle"):
                 self.state = "working"
             elif t == "result":
+                self._turns += 1
                 self.cost = ev.get("total_cost_usd") if ev.get("total_cost_usd") is not None else self.cost
                 if ev.get("is_error"):
                     self.error = str(ev.get("result") or ev.get("subtype") or "the turn failed")[:400]
@@ -999,15 +1145,62 @@ class Live:
         self.mode = mode
         _remember(self.sid, mode=mode)
 
+    def set_model(self, model):
+        """Switch the model for the rest of this session (the next turn on), as /model does in the terminal."""
+        self._write({"type": "control_request", "request_id": "model-" + uuid.uuid4().hex[:8],
+                     "request": {"subtype": "set_model", "model": model}})
+        self.model = model
+        _remember(self.sid, model=model)
+
     def _send_queued(self, content):
         self.error = None
         if self._write({"type": "user", "message": {"role": "user", "content": content}}):
             self.state = "working"
 
+    STOP_GRACE = 8  # seconds Claude Code gets to stop its turn before the process is ended
+
     def interrupt(self):
+        """Stop what Claude is doing, as Esc does in the terminal. Open prompts are answered "no" first (Claude can't
+        stop while it waits on one). If the turn hasn't ended after a few seconds (a tool that ignores the
+        interrupt, a stuck process), the process is ended; the session can be continued later."""
         self.queued = []
-        self._write({"type": "control_request", "request_id": "stop-" + uuid.uuid4().hex[:8],
-                     "request": {"subtype": "interrupt"}})
+        for rid_ in list(self.pending):
+            self._respond(rid_, {"behavior": "deny", "message": "The user stopped this turn."})
+            self.pending.pop(rid_, None)
+        if self.state == "needs-you":
+            self.state = "working"
+        turn = self._turns
+        if not self._write({"type": "control_request", "request_id": "stop-" + uuid.uuid4().hex[:8],
+                            "request": {"subtype": "interrupt"}}):
+            self._end_now()
+            return
+        if self.state in ("working", "starting"):
+            threading.Thread(target=self._stop_watch, args=(turn,), daemon=True).start()
+
+    def _stop_watch(self, turn):
+        end = time.time() + self.STOP_GRACE
+        while time.time() < end:
+            if self._turns != turn or self.state not in ("working", "starting") or self.proc.poll() is not None:
+                return  # the turn ended: Claude stopped
+            time.sleep(0.25)
+        self.error = "Claude didn't stop on its own, so LFG ended it. Send a message to continue the session."
+        self._end_now()
+
+    def _end_now(self):
+        """End the Claude Code process and every tool it started (its own process group)."""
+        import signal
+        for sig, wait in ((signal.SIGINT, 2), (signal.SIGTERM, 2), (signal.SIGKILL, 1)):
+            if self.proc.poll() is not None:
+                break
+            try:
+                os.killpg(self.proc.pid, sig)
+            except (OSError, ProcessLookupError):
+                break
+            try:
+                self.proc.wait(timeout=wait)
+            except subprocess.TimeoutExpired:
+                continue
+        self.state = "ended"
 
     def stop(self):
         try:
@@ -1201,6 +1394,22 @@ def resume(rid, root, sid):
     return {"id": sid, "live": True}
 
 
+def set_model(sid, model):
+    """The model for a session: switched now when it's running, and used when a saved one is continued."""
+    model = str(model or "").strip()
+    if model not in MODELS and not re.match(r"^claude-[a-z0-9.-]{2,60}(\[1m\])?$", model):
+        raise Invalid("not a model")
+    if not re.match(r"^[0-9a-f-]{36}$", str(sid or "")):
+        raise Invalid("not a session id")
+    with _LOCK:
+        live = _LIVE.get(sid)
+    if live and live.state != "ended":
+        live.set_model(model)
+        return {"saved": True, "live": True}
+    _remember(sid, model=model)
+    return {"saved": True, "live": False}
+
+
 SID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 
 
@@ -1270,7 +1479,8 @@ def detail(rid, root, sid):
             "worktrees": _session_wts({"worktree_name": _wt_name(root, l_.root if l_ else meta["cwd"]),
                                        "wt_made": meta["wt_made"], "wt_used": meta["wt_used"]},
                                       _worktree_names(root) if root else set()),
-            "activity": activity(path, meta.get("activity") or [], bool(l_ and l_.state not in ("ended", "saved")))}
+            "activity": activity(path, meta.get("activity") or [], bool(l_ and l_.state not in ("ended", "saved")),
+                                 turn=bool(l_ and l_.state in ("working", "starting", "needs-you")))}
 
 
 EDIT_TOOLS = ("Edit", "MultiEdit", "Write", "NotebookEdit")

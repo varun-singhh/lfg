@@ -6,6 +6,7 @@
 <title>LFG</title>
 <link rel="stylesheet" href="/assets/app.css">
 <link rel="stylesheet" href="/assets/desktop.css">
+<script src="/assets/edition.js"></script>
 <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
 </head>
 <body>
@@ -34,7 +35,7 @@
   <main id="view" class="view" tabindex="-1"><div class="loading">Loading…</div></main>
   <section class="term-dock" id="term-dock" hidden aria-label="Terminal">
     <div class="term-grip" id="term-grip" title="Drag to resize"></div>
-    <div class="term-bar"><div class="term-tabs" id="term-tabs" role="tablist"></div><button class="icon-btn" id="term-new" title="New terminal" aria-label="New terminal">+</button><span class="grow"></span>
+    <div class="term-bar"><div class="term-tabs" id="term-tabs" role="tablist"></div><button class="icon-btn" id="term-new" title="New terminal" aria-label="New terminal">+</button><button class="icon-btn" id="term-split" title="Split: two terminals side by side" aria-label="Split the terminal" aria-pressed="false"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM12 5v14"/></svg></button><span class="grow"></span>
       <button class="icon-btn" id="term-max" title="Maximise" aria-label="Maximise"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 15l7-7 7 7"/></svg></button>
       <button class="icon-btn" id="term-hide" title="Hide (⌘` or Ctrl+`); the terminals keep running" aria-label="Hide the terminal"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9l7 7 7-7"/></svg></button></div>
     <div class="term-body" id="term-body"></div>
@@ -56,6 +57,7 @@
 <script src="/assets/brain.js"></script>
 <script src="/assets/connections.js"></script>
 <script src="/assets/cmdk.js"></script>
+<script src="/assets/gsearch.js"></script>
 <script src="/assets/shortcuts.js"></script>
 <script src="/assets/power.js"></script>
 <script src="/assets/editor.js"></script>

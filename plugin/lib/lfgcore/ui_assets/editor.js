@@ -255,7 +255,14 @@
     // `lfg path/to/file` from a terminal: app.js leaves the file here before routing to the Editor
     try {
       const want = sessionStorage.getItem("lfg.editor.open");
-      if (want) { sessionStorage.removeItem("lfg.editor.open"); setTimeout(() => openFile(want, { pin: true }), 0); }
+      if (want) {  // global search (gsearch.js) may leave JSON {path, line}, to open the file at that line
+        sessionStorage.removeItem("lfg.editor.open");
+        let path = want, line = 0;
+        if (want.trim().startsWith("{")) {
+          try { const o = JSON.parse(want); path = String(o.path || ""); line = Number(o.line) || 0; } catch (e) { path = want; }
+        }
+        if (path) setTimeout(() => openFile(path, line ? { pin: true, line } : { pin: true }), 0);
+      }
     } catch (e) { /* private window */ }
     ED.root = root;
     const page = $(".ed-page", root);
@@ -562,6 +569,51 @@
     $$(".ed-menu-i", menu).forEach(b => b.onclick = () => { const fn = items[Number(b.dataset.i)][1]; closeMenus(); fn(); });
     setTimeout(() => document.addEventListener("click", closeMenus, { once: true }), 0);
   }
+  /* ------------------------------------------------------------------ git blame, in front of the line numbers
+     Right-click the line numbers: who last changed each line and when, shown at the first line of each change (as
+     in VS Code); hover for the commit. On stays on for every file until turned off. */
+  const blameOn = () => { try { return localStorage.getItem("lfg.editor.blame") === "1"; } catch (e) { return false; } };
+  function onGutterMenu(e) {
+    e.preventDefault();
+    closeMenus();
+    const on = blameOn(), t = activeTab();
+    const items = [[on ? "Hide git blame" : "Show git blame", () => {
+      try { localStorage.setItem("lfg.editor.blame", on ? "" : "1"); } catch (err) { /* private window */ }
+      const bl = $(".ed-blame");
+      if (on) { if (bl) bl.hidden = true; } else if (t) loadBlame(t);
+    }]];
+    const menu = document.createElement("div");
+    menu.className = "ed-menu";
+    menu.innerHTML = items.map((it, i) => `<button class="ed-menu-i" data-i="${i}">${esc(it[0])}</button>`).join("");
+    document.body.appendChild(menu);
+    menu.style.left = Math.min(e.clientX, window.innerWidth - menu.offsetWidth - 8) + "px";
+    menu.style.top = Math.min(e.clientY, window.innerHeight - menu.offsetHeight - 8) + "px";
+    $$(".ed-menu-i", menu).forEach(b => b.onclick = () => { const fn = items[Number(b.dataset.i)][1]; closeMenus(); fn(); });
+    setTimeout(() => document.addEventListener("click", closeMenus, { once: true }), 0);
+  }
+  const blAgo = sec => {
+    const d = Date.now() / 1000 - sec;
+    return d < 3600 ? "just now" : d < 86400 ? Math.round(d / 3600) + "h ago" : d < 86400 * 30 ? Math.round(d / 86400) + "d ago"
+      : d < 86400 * 365 ? Math.round(d / 86400 / 30) + "mo ago" : Math.round(d / 86400 / 365) + "y ago";
+  };
+  async function loadBlame(t) {
+    const bl = $(".ed-blame");
+    if (!bl || !t) return;
+    let r; try { r = await api("editor_blame", { path: t.path }); } catch (e) { r = { available: false, why: e.message }; }
+    if (!ED.ta || ED.ta.dataset.path !== t.path) return;  // moved to another file meanwhile
+    if (r.available === false) { toast(r.why || "No blame for this file"); bl.hidden = true; return; }
+    const out = [];
+    let prev = null;
+    for (const l of r.lines || []) {
+      const first = l.sha !== prev;
+      prev = l.sha;
+      const tip = l.sha ? `${l.sha} · ${l.author} · ${new Date(l.time * 1000).toLocaleString()}\n${l.summary}` : "Not committed yet";
+      out.push(`<span class="ed-bl${first ? " first" : ""}${l.sha ? "" : " new"}" title="${esc(tip)}">${first ? `<b>${esc(l.author)}</b> ${l.sha ? esc(blAgo(l.time)) : ""}` : " "}</span>`);
+    }
+    bl.querySelector("code").innerHTML = out.join("");
+    bl.hidden = false;
+    syncScroll();
+  }
   function copyPath(path) {
     const done = () => toast("Copied " + path);
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(path).then(done, () => done());
@@ -819,7 +871,8 @@
     const lang = langFor(t.path);
     t.lang = lang;
     body.innerHTML = `<div class="ed-code">
-        <pre class="ed-gutter" aria-hidden="true"><code class="ed-gutter-code"></code></pre>
+        <pre class="ed-blame" aria-hidden="true" hidden><code></code></pre>
+        <pre class="ed-gutter" aria-hidden="true" title="Right-click for git blame"><code class="ed-gutter-code"></code></pre>
         <div class="ed-stage">
           <pre class="ed-hl" aria-hidden="true"><code></code></pre>
           <pre class="ed-hl ed-probs" aria-hidden="true"><code></code></pre>
@@ -856,6 +909,10 @@
     ta.addEventListener("mouseleave", () => { hideTip(); clearSymUnderline(); });
     ta.addEventListener("keydown", e => { if (e.key === "Meta" || e.key === "Control") showSymAtLast(); }, true);
     ta.addEventListener("keyup", e => { if (e.key === "Meta" || e.key === "Control") clearSymUnderline(); });
+    const gut = $(".ed-gutter", body), bl = $(".ed-blame", body);
+    gut.addEventListener("contextmenu", onGutterMenu);
+    bl.addEventListener("contextmenu", onGutterMenu);
+    if (blameOn()) loadBlame(t);
     ED.find.ranges = [];
     ED.find.cur = -1;
     updateHighlight();
@@ -940,6 +997,8 @@
     if (ED.probs) { ED.probs.parentElement.scrollTop = y; ED.probs.parentElement.scrollLeft = x; }
     if (ED.marks) { ED.marks.parentElement.scrollTop = y; ED.marks.parentElement.scrollLeft = x; }
     if (ED.gutter) ED.gutter.parentElement.scrollTop = y;
+    const bl = ED.ta.closest(".ed-code") && ED.ta.closest(".ed-code").querySelector(".ed-blame");
+    if (bl && !bl.hidden) bl.scrollTop = y;
     const t = activeTab();
     if (t && ED.ta.dataset.path === t.path) { t.scrollTop = y; t.scrollLeft = x; }
   }
@@ -1347,9 +1406,13 @@
     t.size = r.size;
     t.dirty = false; t.saved = t.text;
     t.preview = false;
-    if (r.formatNote && !ED.formatNoted) {
-      ED.formatNoted = true;
-      flashNote(r.formatNote === "missing:prettier" ? "Prettier not found" : r.formatNote);
+    if (r.formatNote) {  // once per kind of note: which formatter to install, or why it couldn't format
+      ED.formatNoted = ED.formatNoted || {};
+      if (!ED.formatNoted[r.formatNote]) {
+        ED.formatNoted[r.formatNote] = true;
+        const m = /^missing:(.+)$/.exec(r.formatNote);
+        flashNote(m ? `Saved without formatting: install ${m[1]} to format these files on save` : r.formatNote);
+      }
     }
     renderTabs();
     renderTree();
@@ -2668,9 +2731,10 @@
     const mod = e.metaKey || e.ctrlKey;
     const key = e.key.toLowerCase();
     if (mod && key === "s" && !e.altKey && !e.shiftKey) { e.preventDefault(); saveActive(); return; }
-    if (mod && key === "f" && e.shiftKey && !e.altKey) { e.preventDefault(); openPalette({ scope: "project" }); return; }
+    const luxe = document.documentElement.classList.contains("luxe-embed");  // LFG Luxe has the one ⌘F search
+    if (!luxe && mod && key === "f" && e.shiftKey && !e.altKey) { e.preventDefault(); openPalette({ scope: "project" }); return; }
     if (mod && e.shiftKey && key === "e" && !e.altKey) { e.preventDefault(); setPane("explorer", true); return; }
-    if (mod && key === "f" && !e.shiftKey && !e.altKey) { e.preventDefault(); openPalette({}); return; }
+    if (!luxe && mod && key === "f" && !e.shiftKey && !e.altKey) { e.preventDefault(); openPalette({}); return; }
     if ((mod && e.altKey && key === "f") || (e.ctrlKey && !e.metaKey && key === "h")) {
       e.preventDefault(); openPalette({ replace: true }); return;
     }
@@ -2692,5 +2756,18 @@
     open: openFile, save: saveActive, find: () => openPalette({}), search: () => openPalette({ scope: "project" }),
     active: navActive, back: navBack, forward: navForward,
     commands: openCommands, settings: openSettingsMenu, changes: () => setMode("changes"),
+    // LFG Luxe reads what you're looking at: the open file, and the selected lines (to attach to the chat)
+    current: () => {
+      const t = activeTab(), ta = ED.ta;
+      if (!t) return null;
+      const out = { path: t.path };
+      if (ta && ta.isConnected && ta.selectionStart !== ta.selectionEnd) {
+        const v = ta.value, a = ta.selectionStart, b = ta.selectionEnd;
+        out.sel = { from: v.slice(0, a).split("\n").length, to: v.slice(0, b).split("\n").length, text: v.slice(a, b) };
+      }
+      if (ta && ta.isConnected) out.line = ta.value.slice(0, ta.selectionStart).split("\n").length;
+      return out;
+    },
+    text: () => (ED.ta && ED.ta.isConnected ? ED.ta.value : ""),
   };
 })();

@@ -12,6 +12,9 @@ fn main() {
             "list_workspaces",
             "next_workspace_tab",
             "previous_workspace_tab",
+            "quick_hide",
+            "quick_resize",
+            "quick_open",
         ])),
     )
     .expect("failed to run tauri-build");

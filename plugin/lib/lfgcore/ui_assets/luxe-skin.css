@@ -1,0 +1,81 @@
+/* LFG Lite's pages inside LFG Luxe (/?embed=luxe#page): Luxe's graphite finish, small corners, no blue.
+   Lite's AI colour (--ai) becomes Luxe's metal, so only AI actions carry it. Loaded after app.css and desktop.css. */
+
+:root.luxe-embed.luxe-embed, :root.luxe-embed.luxe-embed[data-mode] {
+  color-scheme: dark;
+  --m: #d8b46a; --m-hi: #f7e6bb; --m-rgb: 216, 180, 106;
+  --page: #08080a; --surface: #111114; --side: #0d0d10; --soft: #16161a; --soft-2: #1b1b20;
+  --hover: rgba(255, 255, 255, .045); --active: rgba(255, 255, 255, .07);
+  --text: #ecebe8; --text-2: #bdbbb5; --muted: #85837d; --faint: #5b5a56;
+  --line: rgba(255, 255, 255, .07); --line-2: rgba(255, 255, 255, .11);
+  --blue: var(--m); --blue-hover: var(--m-hi); --focus: rgba(var(--m-rgb), .32); --field: #0d0d10;
+  --blue-bg: rgba(var(--m-rgb), .1); --blue-tx: var(--m-hi); --blue-dot: var(--m); --c-blue: rgba(var(--m-rgb), .04);
+  --gray-bg: rgba(255, 255, 255, .06); --gray-tx: #bdbbb5; --gray: #6a6964; --c-gray: #111114;
+  --green: #6fcf97; --green-tx: #9fe0b9; --green-bg: rgba(111, 207, 151, .12);
+  --red: #f0736a; --red-tx: #f6a39c; --red-bg: rgba(240, 115, 106, .12);
+  --yellow: #f2c46d; --yellow-tx: #f5d590; --yellow-bg: rgba(242, 196, 109, .12);
+  --code-bg: rgba(255, 255, 255, .06); --code-tx: #e6e4df; --pre-bg: #0b0b0d; --pre-tx: #dcdad5; --pre-line: rgba(255, 255, 255, .06);
+  --shadow: 0 0 0 1px rgba(255, 255, 255, .08), 0 20px 50px rgba(0, 0, 0, .6); --card-shadow: none;
+  --glow: rgba(255, 255, 255, .06); --glow-2: rgba(255, 255, 255, .03);
+  --chart-1: var(--m); --chart-2: rgba(var(--m-rgb), .22); --series-1: var(--m); --series-2: #85837d; --series-3: #5b5a56;
+  --logo-a: var(--m-hi); --logo-b: var(--m);
+  --ai: var(--m); --ai-bg: rgba(var(--m-rgb), .1); --ai-tx: var(--m-hi);
+  --radius: 5px; --r-sm: 4px; --r-xs: 3px;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+  --mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+
+/* Luxe draws the frame: no Lite sidebar, top bar or promo */
+html.luxe-embed body { display: block !important; background: var(--page); font-size: 13.5px; }
+html.luxe-embed .side, html.luxe-embed .topbar, html.luxe-embed .promo-slot, html.luxe-embed #go-luxe, html.luxe-embed .dk-offer { display: none !important; }
+html.luxe-embed .view { max-width: 1180px; padding: 26px 32px 80px; }
+html.luxe-embed .view.wide { max-width: none; }
+html.luxe-embed .view.ed-full { height: 100vh; max-height: 100vh; padding: 0; max-width: none; }
+html.luxe-embed body.term-open .view.ed-full { height: calc(100vh - var(--term-h, 280px)); max-height: calc(100vh - var(--term-h, 280px)); }
+html.luxe-embed .view.studio { height: 100vh; padding: 14px 18px; }
+/* The Editor: Luxe's Explorer and Search replace Lite's own */
+html.luxe-embed .ed-side, html.luxe-embed .ed-modes, html.luxe-embed .nav-hint { display: none !important; }  /* Luxe has Explorer, Search and Changes */
+html.luxe-embed .term-dock { left: 0 !important; }
+html.luxe-embed[data-text] #view, html.luxe-embed[data-text] .promo-slot { zoom: 1; }  /* Luxe zooms the whole window */
+html.luxe-embed #sky { opacity: .7; }
+html.luxe-embed h1 { font-size: 22px; letter-spacing: -.015em; font-weight: 600; }
+
+/* Small, quiet corners everywhere; round things stay round */
+html.luxe-embed :is(button, .btn, input, select, textarea, a.btn, [class*="card"], [class*="chip"], [class*="tag"], .tg, [class*="pill"],
+  [class*="box"], [class*="panel"], [class*="tile"], [class*="menu"], [class*="pop"], [class*="modal"], #drawer, .drawer, pre, code, details, table,
+  [class*="seg"], [class*="badge"], [class*="field"], [class*="row"], [class*="item"], [class*="stat"], [class*="kpi"], [class*="note"]) {
+  border-radius: 4px;
+}
+html.luxe-embed :is([class*="dot"], [class*="avatar"], [class*="spin"], [class*="ring"], [class*="toggle"], [class*="switch"], .sw, [role="switch"]) { border-radius: 50%; }
+html.luxe-embed :is([role="switch"], [class*="toggle"], [class*="switch"]) { border-radius: 999px; }
+
+/* Buttons: neutral graphite; the primary one is plain light, not blue */
+html.luxe-embed .btn { font-size: 12.5px; font-weight: 500; height: 30px; background: #141417; box-shadow: none; }
+html.luxe-embed .btn:hover { background: #1b1b20; border-color: rgba(255, 255, 255, .18); }
+html.luxe-embed .btn.primary { background: #e9e8e4; color: #111113; border-color: #e9e8e4; box-shadow: none; font-weight: 600; }
+html.luxe-embed .btn.primary:hover { background: #fff; color: #000; }
+html.luxe-embed :focus-visible { outline: 1px solid rgba(255, 255, 255, .45); outline-offset: 1px; }
+html.luxe-embed ::selection { background: rgba(255, 255, 255, .16); }
+html.luxe-embed a { color: var(--text); }
+html.luxe-embed ::-webkit-scrollbar { width: 10px; height: 10px; }
+html.luxe-embed ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .08); border-radius: 6px; border: 2px solid transparent; background-clip: padding-box; }
+html.luxe-embed ::-webkit-scrollbar-track { background: transparent; }
+
+/* The Editor fits the frame and scrolls inside, like in Lite (and leaves room for the terminal when it's open) */
+html.luxe-embed .view.ed-full > .ed-page { height: 100vh !important; max-height: 100vh; }
+html.luxe-embed body.term-open .view.ed-full > .ed-page { height: calc(100vh - var(--term-h, 280px)) !important; max-height: calc(100vh - var(--term-h, 280px)); }
+
+/* fields have an edge (the todo box, notes, filters) */
+html.luxe-embed .td-add input, html.luxe-embed .view input[type="text"]:not([class^="ed-"]), html.luxe-embed .view input[type="search"],
+html.luxe-embed .view input:not([type]):not([class^="ed-"]), html.luxe-embed .view select, html.luxe-embed .view textarea:not([class^="ed-"]), html.luxe-embed #drawer textarea, html.luxe-embed #drawer input[type="text"] {
+  border: 1px solid var(--line-2) !important; background-color: var(--field); border-radius: 4px; }
+html.luxe-embed .td-add input:focus, html.luxe-embed .view input:focus, html.luxe-embed .view textarea:focus:not([class^="ed-"]), html.luxe-embed .view select:focus {
+  border-color: rgba(var(--m-rgb), .5) !important; box-shadow: 0 0 0 3px rgba(var(--m-rgb), .08); outline: none; }
+
+/* what's selected carries the finish */
+html.luxe-embed .tab.on { color: var(--m-hi); box-shadow: 0 0 0 1px rgba(var(--m-rgb), .4); background: rgba(var(--m-rgb), .06); }
+html.luxe-embed .pill.on, html.luxe-embed .seg .on { color: var(--m-hi); background: rgba(var(--m-rgb), .1); }
+html.luxe-embed .ed-tab.on, html.luxe-embed .ed-tab.active { box-shadow: inset 0 1px 0 var(--m); }
+html.luxe-embed .tg.ok, html.luxe-embed .tag.ok { color: var(--green-tx); }
+/* page tab strips wrap instead of scrolling sideways */
+html.luxe-embed .view .tabs { flex-wrap: wrap; overflow: visible; height: auto; row-gap: 2px; }
