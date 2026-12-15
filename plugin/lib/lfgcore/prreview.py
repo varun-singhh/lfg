@@ -885,19 +885,66 @@ def post(rid, root, n):
     if not m:
         raise Invalid("couldn't tell which GitHub repo this PR is in")
     payload = {k: out[k] for k in ("event", "body", "commit_id", "comments")}
-    cp = _gh(root, "api", "-X", "POST", "repos/%s/pulls/%d/reviews" % (m.group(1), n), "--input", "-",
-             input=json.dumps(payload), timeout=120)
-    if cp.returncode:
-        raise Invalid("GitHub refused it: %s" % (cp.stdout or cp.stderr).strip()[-500:])
+    path = "repos/%s/pulls/%d/reviews" % (m.group(1), n)
+    notes = []
+    cp = _send_review(root, path, payload)
+    why = _refusal(cp)
+    if why and payload["event"] != "COMMENT" and re.search(r"own pull request", why, re.I):
+        # GitHub doesn't let you approve or request changes on your own PR: post the same review as a comment.
+        payload["event"] = "COMMENT"
+        notes.append("GitHub doesn't allow %s on your own pull request, so it went up as a comment"
+                     % ("approving" if out["event"] == "APPROVE" else "requesting changes"))
+        cp = _send_review(root, path, payload)
+        why = _refusal(cp)
+    if why and payload["comments"] and re.search(r"part of the diff|could not be resolved|No commit found|"
+                                                  r"commit_id|pull_request_review_thread\.(line|path)", why, re.I):
+        # The PR moved on since the review (new pushes, a rebase): put the line comments in the summary instead.
+        moved = payload.pop("comments")
+        payload.pop("commit_id", None)
+        payload["body"] = (payload["body"] + "\n\n" + "\n\n".join(
+            "`%s:%s`\n%s" % (c["path"], c["line"], c["body"]) for c in moved)).strip()
+        notes.append("the pull request changed since the review, so the %d line comment%s went into the summary"
+                     % (len(moved), "" if len(moved) == 1 else "s"))
+        cp = _send_review(root, path, payload)
+        why = _refusal(cp)
+    if why:
+        if re.search(r"one pending review", why, re.I):
+            raise Invalid("you already have an unsubmitted review on this PR on GitHub: submit or delete it there, "
+                          "then post again")
+        if re.search(r"auth|401|403|Bad credentials|not logged", why, re.I):
+            raise Invalid("GitHub didn't accept your login. Run `gh auth login` in a terminal, then post again "
+                          "(%s)" % why[-200:])
+        raise Invalid("GitHub refused it: %s" % why)
     try:
         url = json.loads(cp.stdout).get("html_url")
     except ValueError:
         url = None
-    meta.update(posted={"at": C.now_iso(), "url": url, "event": out["event"], "inline": len(out["comments"])},
-                status="posted")
+    meta.update(posted={"at": C.now_iso(), "url": url, "event": payload["event"],
+                        "inline": len(payload.get("comments") or []), "notes": notes}, status="posted")
     _write(rid, n, "meta.json", meta)
-    C.audit("review-posted", {"repo": rid, "pr": n, "event": out["event"], "comments": len(out["comments"])})
-    return {"posted": True, "url": url}
+    C.audit("review-posted", {"repo": rid, "pr": n, "event": payload["event"],
+                              "comments": len(payload.get("comments") or [])})
+    return {"posted": True, "url": url, "notes": notes}
+
+
+def _send_review(root, path, payload):
+    return _gh(root, "api", "-X", "POST", path, "--input", "-", input=json.dumps(payload), timeout=120)
+
+
+def _refusal(cp):
+    """GitHub's reason for refusing a request, readable, or "" when it went through."""
+    if not cp.returncode:
+        return ""
+    text = (cp.stdout or "") + " " + (cp.stderr or "")
+    try:
+        d = json.loads(cp.stdout or "{}")
+        errs = d.get("errors") or []
+        parts = [d.get("message") or ""] + [e if isinstance(e, str) else e.get("message") or json.dumps(e)
+                                            for e in errs]
+        text = "; ".join(x for x in parts if x) or text
+    except (ValueError, AttributeError):
+        pass
+    return " ".join(text.split())[-500:] or "unknown error"
 
 
 def close(rid, root, n):

@@ -223,6 +223,10 @@ def api(view, q):
     if view == "tours":
         from . import control as K
         return K.tours_view()
+    if view == "session_commands":  # the `/` menu's commands besides skills: yours, the project's, Claude Code's
+        from . import claudesess as CS
+        rid = _rid(q)
+        return CS.commands(dash.repo_root(rid) if rid else None)
     if view == "allskills":
         from . import control as K
         return K.skills_inventory(_rid(q))
@@ -236,7 +240,7 @@ def api(view, q):
         from . import ghstar
         return ghstar.view()
     if view in ("editor_tree", "editor_file", "editor_search", "editor_git", "editor_status",
-                   "editor_symbol"):  # the Editor page's files, inside the repo only
+                   "editor_symbol", "editor_blame"):  # the Editor page's files, inside the repo only
         from . import editor as E
         rid = _rid(q)
         root = dash.repo_root(rid) if rid else None
@@ -253,10 +257,16 @@ def api(view, q):
                 return E.status(root)
             if view == "editor_symbol":
                 return E.symbol(root, _arg(q, "name"), _arg(q, "path"))
+            if view == "editor_blame":
+                return E.blame(root, _arg(q, "path"))
             return E.search(root, _arg(q, "q"), regex=_arg(q, "regex") == "1", case=_arg(q, "case") == "1",
                             word=_arg(q, "word") == "1", include=_arg(q, "include"), exclude=_arg(q, "exclude"))
         except E.Invalid as e:
             return {"available": False, "why": str(e)}
+    if view == "gsearch":  # ⌘F: one query across every repo LFG knows (read-only, see gsearch.py)
+        from . import gsearch as GS
+        return GS.search(_arg(q, "kind") or "code", _arg(q, "q"),
+                         int(_arg(q, "limit")) if (_arg(q, "limit") or "").isdigit() else 200)
     if view in ("features", "onboarding"):  # about LFG itself, not a repo: work before any project exists
         from . import onboard as OB
         return OB.view()
@@ -502,6 +512,12 @@ def save(what, body):
                 return D.reveal(body.get("path"))
             if what == "desktop_open_iterm":
                 return D.open_iterm(body.get("root"), body.get("profile") or "")
+            if what == "desktop_check_limits":
+                from . import claudesess as CS
+                try:
+                    return CS.check_limits()
+                except CS.Invalid as e:
+                    raise D.Invalid(str(e)) from None
             if what == "desktop_memory_action":
                 return D.memory_action(str(body.get("action") or ""), body.get("pid"),
                                        bool(body.get("confirmed")))
@@ -755,6 +771,8 @@ def term_action(what, body):
             return {"saved": True}
         if what == "term_close":
             return TM.close(body.get("id"))
+        if what == "term_rename":
+            return TM.rename(body.get("id"), body.get("name"))
     except TM.Invalid as e:
         raise S.Invalid(str(e)) from None
     raise S.Invalid("unknown action")
@@ -1029,6 +1047,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         u = urllib.parse.urlsplit(self.path)
         if u.path in ("/", "/index.html"):
             return self._asset("index.html")
+        if u.path == "/quick":  # LFG Desktop's floating Quick Ask box
+            return self._asset("quick.html")
         if u.path.startswith("/assets/"):
             return self._asset(u.path[len("/assets/"):])
         if u.path.startswith("/api/"):

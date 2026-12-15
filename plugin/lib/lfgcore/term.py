@@ -31,6 +31,7 @@ class Term:
     def __init__(self, cwd, cols, rows, repo=""):
         self.id, self.cwd, self.started = uuid.uuid4().hex[:12], cwd, C.now_iso()
         self.repo = repo or ""  # the project it was opened for: each repo tab shows only its own terminals
+        self.title = ""  # a name the user gave the tab
         self.shell = os.environ.get("SHELL") or "/bin/zsh"
         self.buf, self.base, self.alive, self.code = bytearray(), 0, True, None
         self.cond = threading.Condition()
@@ -108,7 +109,7 @@ class Term:
 
     def view(self):
         return {"id": self.id, "cwd": self.cwd, "repo": self.repo,
-                "name": os.path.basename(self.cwd.rstrip("/")) or "~",
+                "name": self.title or os.path.basename(self.cwd.rstrip("/")) or "~", "renamed": bool(self.title),
                 "shell": os.path.basename(self.shell), "alive": self.alive, "code": self.code, "started": self.started}
 
 
@@ -147,6 +148,13 @@ def poll(tid, since, wait=POLL_WAIT):
         since = 0
     data, start, end = t.output(since, min(max(float(wait), 0), POLL_WAIT))
     return {"data": base64.b64encode(data).decode(), "from": start, "next": end, "alive": t.alive, "code": t.code}
+
+
+def rename(tid, name):
+    """Name a terminal tab (empty: back to its folder's name)."""
+    t = get(tid)
+    t.title = " ".join(str(name or "").split())[:40]
+    return t.view()
 
 
 def close(tid):

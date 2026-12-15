@@ -245,9 +245,43 @@ def status():
                             "tray": prefs["tray"],
                             "keep_awake": prefs["keep_awake"],
                             "memory_alerts": prefs["memory_alerts"]},
+            "need": _first_need(),
             "memory": _memory_status(),
             "usage": _usage_status(),
+            "limits": _limits_status(),
             "power": reconcile()}
+
+
+def _first_need():
+    """The newest thing waiting on you (a question, plan or permission in a session), so a notification can open it."""
+    best = None
+    for x in _live_sessions():
+        if x.state != "needs-you" or not x.pending:
+            continue
+        p = max(x.pending.values(), key=lambda v: v.get("at") or "")
+        if best is None or (p.get("at") or "") > best[0]:
+            best = (p.get("at") or "", x, p)
+    if not best:
+        return None
+    _at, x, p = best
+    kind = {"question": "has a question", "plan": "has a plan for you to approve"}.get(p.get("kind"), "needs your OK")
+    detail = p.get("description") or p.get("tool") or ""
+    if p.get("kind") == "question":
+        qs = (p.get("input") or {}).get("questions") or []
+        detail = str((qs[0] if qs else {}).get("question") or "")
+    name = " ".join(str(x.title or "a session").split())[:60]
+    headline = {"question": "Claude has a question in “%s”", "plan": "Claude's plan is ready in “%s”"}.get(
+        p.get("kind"), "Claude needs your OK in “%s”") % name
+    return {"id": x.sid, "repo": x.rid, "title": name, "what": kind, "headline": headline,
+            "detail": " ".join(str(detail).split())[:140], "href": "#sessions/" + x.sid}
+
+
+def _limits_status():
+    try:
+        from . import claudesess as CS
+        return CS.limits()
+    except Exception:
+        return {"known": False}
 
 
 def _run(argv, timeout=15):

@@ -82,7 +82,27 @@ function nativeTabTitle() {
   if (!w || !w.getCurrentWindow) return;
   try { w.getCurrentWindow().setTitle(repoName(state.repo) || "LFG"); } catch (e) { /* older shell */ }
 }
-function rememberRepo(id) { if (!TAB_REPO) { try { rememberRepo(id); } catch (e) { /* private window */ } } }
+function rememberRepo(id) { if (!TAB_REPO) { try { localStorage.setItem("lfg.repo", id); } catch (e) { /* private window */ } } }
+/* A repo tab never shows another repo: a link to one opens (or focuses) that repo's own tab and goes there. Returns
+   true when it handed the link over. */
+async function goOtherRepoTab(rid, href, branch) {
+  if (!TAB_REPO || !rid || rid === TAB_REPO) return false;
+  const t = window.__TAURI__ || {}, inv = t.core && t.core.invoke;
+  if (!inv) return false;
+  try {
+    const r = await inv("open_workspace", { repo: rid, branch: branch || "", path: null });
+    if (href && r && r.label && t.event && t.event.emitTo) await t.event.emitTo(r.label, "lfg-go", href);
+  } catch (e) { toast(String(e)); }
+  return true;
+}
+(function listenGo() {  // another tab sent this one a page to show
+  const ev = window.__TAURI__ && window.__TAURI__.event;
+  if (!ev || !ev.listen) return;
+  const me = window.__TAURI__.window && window.__TAURI__.window.getCurrentWindow && window.__TAURI__.window.getCurrentWindow();
+  ev.listen("lfg-go", e => {
+    if (e && typeof e.payload === "string" && e.payload.startsWith("#")) location.hash = e.payload;
+  }, me && me.label ? { target: { kind: "WebviewWindow", label: me.label } } : undefined);
+})();
 const state = { repo: TAB_REPO || localStorage.getItem("lfg.repo") || "", branch: "", repos: [], cache: {} };
 const branchPref = () => "lfg.branch." + state.repo;
 const desktopToken = () => window.__LFG_DESKTOP_TOKEN__ || "";
@@ -1998,7 +2018,7 @@ function heroRun(win) {
    per tab, in the project's folder, run by `lfg ui` on this computer and drawn with xterm.js (vendored). Hidden, the
    shells keep running; after a reload the panel reattaches and replays their recent output. */
 const XTERM_JS = "/assets/vendor/xterm-6.0.0.min.js", XTERM_FIT_JS = "/assets/vendor/xterm-addon-fit-0.11.0.min.js", XTERM_CSS = "/assets/vendor/xterm-6.0.0.css";
-const TERM = { open: false, max: false, tabs: [], active: null, h: Math.max(160, +localStorage.getItem("lfg.term.h") || 320), load: null };
+const TERM = { open: false, max: false, tabs: [], active: null, split: null, h: Math.max(160, +localStorage.getItem("lfg.term.h") || 320), load: null };
 function loadXterm() {
   if (!TERM.load) TERM.load = new Promise((ok, no) => {
     const css = document.createElement("link"); css.rel = "stylesheet"; css.href = XTERM_CSS; document.head.append(css);
@@ -2025,21 +2045,69 @@ function termLayout() {
   if (t && TERM.open) requestAnimationFrame(() => { try { t.fit.fit(); } catch (e) { /* not drawn yet */ } });
 }
 function termTabs() {
-  $("#term-tabs").innerHTML = TERM.tabs.map((t, i) => `<span class="term-tab${t.id === TERM.active ? " on" : ""}${t.dead ? " dead" : ""}" role="tab" aria-selected="${t.id === TERM.active}" data-term="${t.id}" title="${esc(t.cwd)}">${icon("terminal")}<span>${esc(t.name)}${TERM.tabs.length > 1 ? ` ${i + 1}` : ""}</span><button class="term-x" data-term-x="${t.id}" aria-label="Close this terminal" title="Close (ends its shell)">×</button></span>`).join("");
+  const shown = termShown();
+  $("#term-tabs").innerHTML = TERM.tabs.map((t, i) => `<span class="term-tab${t.id === TERM.active ? " on" : shown.includes(t.id) ? " side" : ""}${t.dead ? " dead" : ""}" role="tab" aria-selected="${t.id === TERM.active}" data-term="${t.id}" title="${esc(t.cwd)}\nDouble-click to rename">${icon("terminal")}<span class="term-name">${esc(t.name)}${TERM.tabs.length > 1 && !t.renamed ? ` ${i + 1}` : ""}</span><button class="term-x" data-term-x="${t.id}" aria-label="Close this terminal" title="Close (ends its shell)">×</button></span>`).join("");
+  const sp = $("#term-split"); if (sp) { sp.classList.toggle("on", !!TERM.split); sp.setAttribute("aria-pressed", !!TERM.split); sp.title = TERM.split ? "Unsplit: one terminal at a time" : "Split: two terminals side by side"; }
+}
+/* Which terminals are on screen: the active one, plus the other half of a split. */
+function termShown() {
+  const sp = TERM.split && TERM.split.filter(id => TERM.tabs.some(t => t.id === id));
+  if (sp && sp.length === 2) return sp;
+  TERM.split = null;
+  return TERM.active ? [TERM.active] : [];
+}
+async function termRename(id) {
+  const t = TERM.tabs.find(x => x.id === id), tab = $(`[data-term="${id}"] .term-name`);
+  if (!t || !tab) return;
+  const inp = document.createElement("input");
+  inp.className = "term-rename"; inp.value = t.renamed ? t.name : ""; inp.placeholder = t.name; inp.maxLength = 40;
+  inp.setAttribute("aria-label", "Terminal name");
+  tab.replaceWith(inp); inp.focus(); inp.select();
+  let done = false;
+  const finish = async keep => {
+    if (done) return; done = true;
+    if (keep) {
+      const r = await save("term_rename", { id, name: inp.value });
+      if (r.ok) { t.name = r.name; t.renamed = !!r.renamed; }
+    }
+    termTabs();
+  };
+  inp.onkeydown = e => { e.stopPropagation(); if (e.key === "Enter") finish(true); if (e.key === "Escape") finish(false); };
+  inp.onblur = () => finish(true);
+  inp.onclick = e => e.stopPropagation();
 }
 function termShow(id) {
+  // In a split, a tab that isn't on screen replaces the focused half; one that is just takes the focus.
+  if (TERM.split && !TERM.split.includes(id)) TERM.split[TERM.split.indexOf(TERM.active) < 0 ? 0 : TERM.split.indexOf(TERM.active)] = id;
   TERM.active = id;
-  TERM.tabs.forEach(t => { t.el.hidden = t.id !== id; });
+  const shown = termShown();
+  TERM.tabs.forEach(t => {
+    const k = shown.indexOf(t.id);
+    t.el.hidden = k < 0;
+    t.el.classList.toggle("half", shown.length === 2);
+    t.el.classList.toggle("right", k === 1);
+    t.el.classList.toggle("focus", shown.length === 2 && t.id === id);
+  });
+  $("#term-body").classList.toggle("split", shown.length === 2);
   termTabs();
+  requestAnimationFrame(() => shown.forEach(sid => { const x = TERM.tabs.find(t => t.id === sid); if (x) { try { x.fit.fit(); } catch (e) { /* hidden */ } } }));
   const t = TERM.tabs.find(x => x.id === id);
-  if (t) requestAnimationFrame(() => { try { t.fit.fit(); } catch (e) { /* hidden */ } t.x.focus(); });
+  if (t) requestAnimationFrame(() => t.x.focus());
+}
+async function termSplit() {
+  if (TERM.split) { TERM.split = null; return termShow(TERM.active); }  // unsplit: keep the focused one
+  if (!TERM.active) return termNew();
+  const left = TERM.active, other = TERM.tabs.find(t => t.id !== left && !t.dead);
+  if (other) { TERM.split = [left, other.id]; return termShow(other.id); }
+  await termNew(left);  // a new shell on the right
 }
 function termAttach(info, replay) {
   const el = document.createElement("div"); el.className = "term-pane"; $("#term-body").append(el);
   const x = new window.Terminal({ fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono") || "Menlo, monospace", fontSize: 13, lineHeight: 1.25, cursorBlink: true, scrollback: 5000, theme: termTheme(), allowProposedApi: false });
   const fit = new window.FitAddon.FitAddon();
   x.loadAddon(fit); x.open(el);
-  const t = { id: info.id, name: info.name, cwd: info.cwd, x, fit, el, since: replay ? 0 : 0, q: Promise.resolve(), dead: !info.alive };
+  const t = { id: info.id, name: info.name, renamed: !!info.renamed, cwd: info.cwd, x, fit, el, since: replay ? 0 : 0, q: Promise.resolve(), dead: !info.alive };
+  el.addEventListener("mousedown", () => { if (TERM.split && TERM.active !== t.id) termShow(t.id); });
   TERM.tabs.push(t);
   x.onData(d => { if (!t.dead) t.q = t.q.then(() => save("term_input", { id: t.id, data: d })); });
   x.onResize(({ cols, rows }) => { if (!t.dead) save("term_resize", { id: t.id, cols, rows }); });
@@ -2055,11 +2123,12 @@ function termAttach(info, replay) {
   })();
   return t;
 }
-async function termNew() {
+async function termNew(splitWith) {
   await loadXterm();
   const r = await save("term_open", { repo: state.repo, cols: 100, rows: 24 });
   if (!r.ok) return alert(String(r.why || "Couldn't open a terminal.").replace(/`/g, ""));
   const t = termAttach(r);
+  if (typeof splitWith === "string") TERM.split = [splitWith, t.id];
   termShow(t.id);
   requestAnimationFrame(() => { try { t.fit.fit(); save("term_resize", { id: t.id, cols: t.x.cols, rows: t.x.rows }); } catch (e) { /* ok */ } });
 }
@@ -2089,7 +2158,7 @@ async function termToggle(force) {
 async function termRepoChanged() {
   if (!TERM.tabs.length && !TERM.open) return;
   TERM.tabs.forEach(t => { try { t.x.dispose(); } catch (e) { /* ok */ } t.el.remove(); });
-  TERM.tabs = []; TERM.active = null; termTabs();
+  TERM.tabs = []; TERM.active = null; TERM.split = null; termTabs();
   if (!TERM.open) return;
   const l = await api("terms", { scope: "repo" }).catch(() => ({ terms: [] }));
   (l.terms || []).filter(x => x.alive).forEach(x => termAttach(x, true));
@@ -2103,9 +2172,15 @@ async function termClose(id) {
   const wasOpen = TERM.open;
   const index = TERM.tabs.findIndex(x => x === t);
   TERM.tabs = TERM.tabs.filter(x => x !== t);
-  t.x.dispose(); t.el.remove();
+  if (TERM.split && TERM.split.includes(id)) TERM.split = null;  // one half closed: the other fills the panel
+  try { t.x.dispose(); } catch (e) { /* the terminal view can throw while closing; the tab goes anyway */ }
+  t.el.remove();
   if (!t.dead) save("term_close", { id });
-  if (!TERM.tabs.length) { TERM.active = null; termTabs(); if (wasOpen) termToggle(false); return; }
+  if (!TERM.tabs.length) {  // the last one: the panel closes with it
+    TERM.active = null; $("#term-body").classList.remove("split"); termTabs();
+    if (wasOpen) { TERM.open = false; localStorage.setItem("lfg.term.open", ""); termLayout(); }
+    return;
+  }
   // Closing one tab must leave the panel usable: focus the neighbour, and keep the dock open.
   const next = TERM.tabs[Math.min(TERM.tabs.length - 1, Math.max(0, index))];
   termShow(wasActive || !TERM.tabs.some(x => x.id === TERM.active) ? next.id : TERM.active);
@@ -2118,11 +2193,14 @@ document.addEventListener("click", e => {
   if (e.target.closest("#term-btn")) return termToggle();
   if (e.target.closest("#term-hide")) return termToggle(false);
   if (e.target.closest("#term-new")) return termNew();
+  if (e.target.closest("#term-split")) return termSplit();
   if (e.target.closest("#term-max")) { TERM.max = !TERM.max; $("#term-max").classList.toggle("on", TERM.max); $("#term-max").title = TERM.max ? "Restore" : "Maximise"; return termLayout(); }
   const x = e.target.closest("[data-term-x]");
   if (x) { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); return termClose(x.dataset.termX); }
-  const tab = e.target.closest("[data-term]"); if (tab) { e.preventDefault(); return termShow(tab.dataset.term); }
+  const tab = e.target.closest("[data-term]"); if (tab && !e.target.closest(".term-rename")) { e.preventDefault(); return termShow(tab.dataset.term); }
 });
+document.addEventListener("dblclick", e => { const tab = e.target.closest("[data-term]"); if (tab && !e.target.closest("[data-term-x], .term-rename")) { e.preventDefault(); termRename(tab.dataset.term); } });
+document.addEventListener("contextmenu", e => { const tab = e.target.closest("#term-tabs [data-term]"); if (tab) { e.preventDefault(); termRename(tab.dataset.term); } });
 document.addEventListener("mousedown", e => {  // drag the top edge to resize
   if (!e.target.closest("#term-grip")) return;
   e.preventDefault();
@@ -2847,7 +2925,7 @@ PAGES.review = async arg => {
   const main = `<div class="rv-main">${rvEnded(rv, unlocked)}${stackCard(d.stack)}
     ${working ? `<p class="rv-note" data-rv-working><span class="spin"></span>The AI is ${rv.job === "review" ? "reviewing the pull request" : "answering"} · started ${ago(d.working_since)}</p>` : ""}
     ${!working && ((d.chat || []).slice(-1)[0] || {}).error ? `<p class="rv-note bad">The last AI run failed (details on the right).<button class="btn small" data-rv-start${unlocked ? "" : " disabled"}>Try again</button></p>` : ""}
-    ${rv.posted ? `<p class="rv-note ok">Posted ${ago(rv.posted.at)} as ${esc((EVENT_SAY[rv.posted.event] || rv.posted.event).toLowerCase())}${rv.posted.url ? ` · <a href="${esc(rv.posted.url)}" target="_blank" rel="noopener noreferrer">see it on GitHub</a>` : ""}</p>` : ""}
+    ${rv.posted ? `<p class="rv-note ok">Posted ${ago(rv.posted.at)} as ${esc((EVENT_SAY[rv.posted.event] || rv.posted.event).toLowerCase())}${rv.posted.url ? ` · <a href="${esc(rv.posted.url)}" target="_blank" rel="noopener noreferrer">see it on GitHub</a>` : ""}${(rv.posted.notes || []).length ? `<br><span class="muted small">${esc(rv.posted.notes.join("; "))}.</span>` : ""}</p>` : ""}
     <div class="rv-card"><div class="rv-card-h">Summary for the author${dr.ai_verdict ? `<span class="muted small">AI's call: ${esc(dr.ai_verdict)}</span>` : ""}</div><textarea id="rv-summary" class="inline-edit" rows="2" placeholder="What you'll tell the author"${dis}>${esc(dr.summary || "")}</textarea></div>
     ${ratings.length ? `<div class="rv-card"><div class="rv-card-h">Your scores${ai.length ? `<span class="muted small">AI suggests ${Math.min(...ai)}–${Math.max(...ai)}</span>` : ""}</div>${more(ratings, 2, score, "areas")}</div>` : ""}
     <div class="rv-card"><div class="rv-card-h">Comments<span class="muted small">${kept} to post · add your own from the <a href="#review/${n}/diff">Diff</a></span></div>${live.length ? more(live, 3, comment, "comments") : '<p class="muted small">No comments yet.</p>'}
@@ -4044,7 +4122,7 @@ function wireInbox(root) {
   if (!d) return;
   const goRepo = async (rid, href, branch) => {
     const tabRepo = (window.__LFG_DESKTOP_WORKSPACE__ || {}).repo;
-    if (tabRepo && rid && rid !== tabRepo && window.openWorkspaceDialog) return window.openWorkspaceDialog(rid, branch || "");  // that repo's own tab
+    if (tabRepo && rid && rid !== tabRepo && await goOtherRepoTab(rid, href, branch)) return;  // that repo's own tab
     if (rid && rid !== state.repo && state.repos.some(r => r.id === rid)) {
       state.repo = rid; rememberRepo(rid);
       const sel = $("#repo"); if (sel) sel.value = rid;
@@ -4071,6 +4149,7 @@ function wireInbox(root) {
 }
 async function inboxGo(x) {
   if (!x.href) { if (x.url) window.open(x.url, "_blank", "noopener,noreferrer"); return; }
+  if (await goOtherRepoTab(x.repo, x.href, x.branch)) return;
   if (x.repo && x.repo !== state.repo && state.repos.some(r => r.id === x.repo)) {
     state.repo = x.repo; rememberRepo(x.repo);
     const sel = $("#repo"); if (sel) sel.value = x.repo;
@@ -4896,15 +4975,15 @@ function ssTagInPlace(id, s, row) {
   box.onclick = e => { e.preventDefault(); e.stopPropagation(); };  // inside a link: don't open the session
 }
 function ssMenu(id, x, y, anchorRow) {
-  document.querySelector(".ss-ctx")?.remove();
+  document.querySelector(".ss-cmenu")?.remove();
   const s = ssFind(id) || { id, title: "", labels: [] };
   const m = document.createElement("div");
-  m.className = "ss-ctx nav-ctx"; m.setAttribute("role", "menu");
-  m.innerHTML = `<div class="ss-ctx-row"><button role="menuitem" data-a="pin">${s.pinned ? "Unpin" : "Pin"}</button>
+  m.className = "ss-cmenu nav-ctx"; m.setAttribute("role", "menu");
+  m.innerHTML = `<div class="ss-cmenu-row"><button role="menuitem" data-a="pin">${s.pinned ? "Unpin" : "Pin"}</button>
     <button role="menuitem" data-a="tag">Tag</button>
     <button role="menuitem" data-a="rename">Edit</button>
     ${ssLive(s.state) ? "" : `<button role="menuitem" class="danger" data-a="delete">Delete</button>`}</div>
-    ${(s.labels || []).length ? `<div class="ss-ctx-tags">${s.labels.map(l => `<button class="ss-lbl" data-a="untag" data-l="${esc(l)}" title="Remove this tag">${esc(l)} ×</button>`).join("")}</div>` : ""}`;
+    ${(s.labels || []).length ? `<div class="ss-cmenu-tags">${s.labels.map(l => `<button class="ss-lbl" data-a="untag" data-l="${esc(l)}" title="Remove this tag">${esc(l)} ×</button>`).join("")}</div>` : ""}`;
   document.body.appendChild(m);
   const w = m.offsetWidth, h = m.offsetHeight;
   m.style.left = Math.max(8, Math.min(x, innerWidth - w - 8)) + "px";
@@ -5161,15 +5240,14 @@ function ssTagList(x, full) {  // full: the session's own header, where tags can
   const [st, tone] = SS_STATE[x.state] || ["", ""]; if (st) out.push(`<span class="tg ${tone}">${st}</span>`);
   if (x.pr) out.push(link(x.pr.state === "MERGED" ? "merged" : x.pr.state === "CLOSED" ? "bad" : "on", x.pr.url, `PR #${x.pr.number}${x.pr.state === "MERGED" ? " · merged" : x.pr.state === "CLOSED" ? " · closed" : ""}`, "Pull request for this branch"));
   (x.issues || []).forEach(k => out.push(link("", state.linearWs ? `https://linear.app/${state.linearWs}/issue/${k}` : "", esc(k), "Linear issue")));
-  if (x.pinned && full) out.push(`<span class="tg on" title="Pinned">Pinned</span>`);
   if (x.branch && x.branch !== "HEAD") out.push(`<span class="brtag" title="Branch">${esc(x.branch)}</span>`);
-  (x.skills || []).slice(0, full ? 6 : 2).forEach(k => out.push(`<span class="tg sk">/${esc(k.replace(/^\//, ""))}</span>`));
+  if (!full) (x.skills || []).slice(0, 2).forEach(k => out.push(`<span class="tg sk">/${esc(k.replace(/^\//, ""))}</span>`));  // the header keeps to what matters
   const files = Array.isArray(x.files) ? x.files.length : x.files;
   if (files) out.push(full && x.id ? `<a class="ss-chg" href="#sessions/${esc(x.id)}/changes" title="Open every change this session made, as diffs. Select lines there to ask about them or ask for a change.">${icon("diff")}<span>${plural(files, "file")} changed</span>${x.additions || x.deletions ? `<span class="add">+${n_(x.additions)}</span><span class="del">−${n_(x.deletions)}</span>` : ""}<span class="ss-chg-go">View changes${icon("chev")}</span></a>`
     : `<span class="tg" title="${Array.isArray(x.files) ? esc(x.files.join("\n")) : "Files Claude changed"}">${plural(files, "file")} changed</span>`);
   const wts = (x.worktrees || []).length ? x.worktrees : x.worktree_name ? [{ name: x.worktree_name, made: false, exists: true }] : [];
   wts.forEach(w => out.push(`<span class="tg wt${w.exists ? "" : " gone"}" title="${w.made ? "This session made this worktree" : "This session works in this worktree"}${w.exists ? "" : " (since removed)"}">${icon("folder")}${w.made ? "made " : ""}${esc(w.name)}</span>`));
-  const [src, stone] = SS_SRC[x.source] || ["", ""]; if (src) out.push(`<span class="tg ${stone}">${src}</span>`);
+  const [src, stone] = SS_SRC[x.source] || ["", ""]; if (src && !full) out.push(`<span class="tg ${stone}">${src}</span>`);
   return out.join("");
 }
 
@@ -5433,17 +5511,29 @@ function ssFollowups(d) {
   out.push(["", "Summarize what changed", "Summarize what you changed in this session and anything left to do, in a few bullets."]);
   return `<div class="ss-follow"><span class="muted small">Next</span>${out.map(([k, l, p]) => `<button class="chip" data-follow="${esc(p)}">${k ? `<span class="ss-sug-k">${esc(k)}</span>` : ""}${esc(l)}</button>`).join("")}</div>`;
 }
+/* Messages you just sent show at once, marked "sending", until the session's transcript has them (Claude Code writes
+   a message there only when it takes it in). Matched by text against your messages after the one before sending. */
+function ssSentPending(d) {
+  const box = (state.ssSent = state.ssSent || {})[d.id];
+  if (!box || !box.length) return [];
+  const mine = (d.items || []).filter(it => it.k === "me" || it.k === "skill").length;
+  const seen = (d.items || []).filter(it => it.k === "me").slice(-10).map(it => String(it.text || "").trim());
+  const queued = (d.queued || []).map(q => String(q || "").trim());
+  state.ssSent[d.id] = box.filter(m => mine <= m.before || !(seen.includes(m.text) || queued.includes(m.text)))
+    .filter(m => !queued.includes(m.text) && Date.now() - m.at < 120000);
+  return state.ssSent[d.id];
+}
 function ssConv(d) {
   const live = ssLive(d.state);
-  return `${ssItems(d.items || [], live)}${(d.queued || []).map(q => `<div class="ss-me"><div class="ss-bub queued">${esc(q)}<span class="muted small"> · goes in when Claude is ready</span></div></div>`).join("")}
-    ${ssPending(d)}${d.state === "working" || d.state === "starting" ? `<div class="ss-working"><span class="ss-pulse"></span> Claude is working… <button class="btn small" data-ss-interrupt>Stop</button></div>` : ""}
+  return `${ssItems(d.items || [], live)}${ssSentPending(d).map(m => `<div class="ss-me"><div class="ss-bub">${esc(m.text)}<span class="muted small"> · sending…</span></div></div>`).join("")}${(d.queued || []).map(q => `<div class="ss-me"><div class="ss-bub queued">${esc(q)}<span class="muted small"> · goes in when Claude is ready</span></div></div>`).join("")}
+    ${ssPending(d)}${d.state === "working" || d.state === "starting" ? `<div class="ss-working"><span class="ss-pulse"></span> Claude is working… <button class="btn small" data-ss-interrupt>Stop</button></div>` : d.state === "needs-you" ? `<div class="ss-working"><span class="muted small">Waiting for your answer above.</span> <button class="btn small" data-ss-interrupt title="Say no to what's open and stop this turn">Stop</button></div>` : ""}
     ${d.error ? `<div class="callout bad small">${fmtWhy(d.error)}</div>` : ""}${ssFollowups(d)}${!(d.items || []).length && !live ? empty("Nothing to show", "This session has no messages yet.") : ""}`;
 }
 function ssHead(d) {
   const model = String(d.model || "").replace(/^claude-/, "").replace(/-(\d)-(\d)$/, " $1.$2").replace(/^./, c => c.toUpperCase());
   return `<div class="grow"><h1 class="ss-title" title="Click to rename" data-ss-rename>${ssLabels(d)}${esc(d.title)}</h1>
-      <div class="ss-tags">${ssTagList(d, true)}${model ? `<span class="tg">${esc(model)}</span>` : ""}${d.via === "headroom" ? '<span class="tg on">via Headroom</span>' : ""}</div></div>
-    <div class="ss-head-a">${ssLive(d.state) ? ssCtxHtml((state.ssCtx || {})[d.id]) : ""}${d.cost ? `<span class="ss-cost" title="What this session has cost so far">${money(d.cost)}</span>` : ""}${ssLive(d.state) ? `<button class="btn small" data-ss-end title="End the Claude Code process; you can continue the session later">End</button>` : ""}
+      <div class="ss-tags">${ssTagList(d, true)}</div></div>
+    <div class="ss-head-a">${ssLive(d.state) ? ssCtxHtml((state.ssCtx || {})[d.id]) : ""}${d.cost ? `<span class="ss-cost" title="${esc(["What this session has cost so far", model, d.via === "headroom" ? "via Headroom" : "", SS_SRC[d.source] ? "Started from: " + SS_SRC[d.source][0] : ""].filter(Boolean).join("\n"))}">${money(d.cost)}</span>` : ""}${ssLive(d.state) ? `<button class="btn small" data-ss-end title="End the Claude Code process; you can continue the session later">End</button>` : ""}
       <button class="icon-btn ss-more" data-ss-more aria-haspopup="menu" aria-expanded="false" title="More">${icon("more")}</button>
       <div class="ss-menu" role="menu" hidden>
         <button role="menuitem" data-menu="fork">${icon("branch")}Fork session</button>
@@ -5524,10 +5614,14 @@ async function ssPrepFile(f) {
 /* the composer: / for skills, @ for files and folders, ↑↓ to pick, Enter or Tab to take, Escape to close */
 const SK_GROUP = { plugin: "LFG and plugins", project: "This project", personal: "Your skills", builtin: "Claude Code" };
 async function ssSkills() {
-  if (!state.ssSkillList) {
-    const d = await api("allskills");
-    state.ssSkillList = (d.skills || []).filter(x => x.invoke).map(x => ({ v: x.invoke, d: x.description || "", g: SK_GROUP[x.source] || "Other", lfg: /^\/lfg:/.test(x.invoke) }))
-      .sort((a, b) => (b.lfg - a.lfg) || a.g.localeCompare(b.g) || a.v.localeCompare(b.v));
+  if (!state.ssSkillList || state.ssSkillRepo !== state.repo) {
+    const [d, c] = await Promise.all([api("allskills"), api("session_commands").catch(() => ({ commands: [] }))]);
+    const skills = (d.skills || []).filter(x => x.invoke).map(x => ({ v: x.invoke, d: x.description || "", g: SK_GROUP[x.source] || "Other", lfg: /^\/lfg:/.test(x.invoke) }));
+    const have = new Set(skills.map(x => x.v));
+    const cmds = (c.commands || []).filter(x => !have.has(x.v)).map(x => ({ v: x.v, d: x.d || "", g: x.g || "Claude Code", lfg: false }));
+    const order = g => ["LFG and plugins", "Plugin commands", "This project", "This project's commands", "Your skills", "Your commands", "Claude Code"].indexOf(g) + 1 || 9;
+    state.ssSkillList = skills.concat(cmds).sort((a, b) => (b.lfg - a.lfg) || order(a.g) - order(b.g) || a.g.localeCompare(b.g) || a.v.localeCompare(b.v));
+    state.ssSkillRepo = state.repo;
   }
   return state.ssSkillList;
 }
@@ -5537,7 +5631,7 @@ function ssAutocomplete(ta, box) {
   const paint = () => {
     if (!tok) return close();
     box.hidden = false;
-    const head = tok.kind === "/" ? `<b>Skills</b><span>${items.length}${items.length === 1 ? " skill" : " skills"} · type to filter</span>` : `<b>Files and folders</b><span>${total > items.length ? `${items.length} of ${total} · keep typing to narrow` : `${items.length} found`}</span>`;
+    const head = tok.kind === "/" ? `<b>Skills and commands</b><span>${items.length} · type to filter</span>` : `<b>Files and folders</b><span>${total > items.length ? `${items.length} of ${total} · keep typing to narrow` : `${items.length} found`}</span>`;
     let group = "";
     box.innerHTML = `<div class="ss-ac-h">${head}<span class="grow"></span><span class="ss-keys"><kbd>↑</kbd><kbd>↓</kbd> choose <kbd>↵</kbd> add <kbd>esc</kbd> close</span></div><div class="ss-ac-l">${items.length ? items.map((x, i) => {
       const g = x.g && x.g !== group ? (group = x.g, `<div class="ss-ac-g">${esc(x.g)}</div>`) : "";
@@ -5823,9 +5917,19 @@ function wireSessions(root) {
       if (r.ok) { clearComposer(); loadNavSessions(); location.hash = "#sessions/" + r.id; }
       return;
     }
-    if (!ssLive(d.state)) { const r = await go("sess_resume", { id: S.id }, send, "Starting…"); if (!r.ok) return; }
+    // Show it now: the transcript only has it once Claude Code takes it in.
+    const before = (d.items || []).filter(it => it.k === "me" || it.k === "skill").length;
+    const pend = { text, at: Date.now(), before };
+    if (text) {
+      ((state.ssSent = state.ssSent || {})[S.id] = state.ssSent[S.id] || []).push(pend);
+      const conv = $("#ss-conv", root);
+      if (conv) { conv.insertAdjacentHTML("beforeend", `<div class="ss-me" data-sending><div class="ss-bub">${esc(text)}<span class="muted small"> · sending…</span></div></div>`); conv.scrollTop = conv.scrollHeight; }
+    }
+    clearComposer();
+    const drop = () => { const b = state.ssSent[S.id] || []; const k = b.indexOf(pend); if (k >= 0) b.splice(k, 1); $$("[data-sending]", root).forEach(x => x.remove()); ta.value = text; ta.dispatchEvent(new Event("input")); };
+    if (!ssLive(d.state)) { const r = await go("sess_resume", { id: S.id }, send, "Starting…"); if (!r.ok) return drop(); }
     const r = await go("sess_say", { id: S.id, text, attachments: files }, send, "Sending…");
-    if (r.ok) { clearComposer(); send.disabled = false; send.textContent = "Send"; refresh(); }
+    if (r.ok) { send.disabled = false; send.textContent = "Send"; refresh(); } else drop();
   };
   const fx = $("[data-fork-x]", root); if (fx) fx.onclick = () => { state.ssFork = null; route({ soft: true }); };
   const wsel = $("#ss-where", root);
@@ -6007,6 +6111,8 @@ function wireSessions(root) {
   let sig = "";
   const sigOf = n => JSON.stringify([n.items.length, n.state, (n.pending || []).length, (n.queued || []).length, n.error, n.cost, (n.items[n.items.length - 1] || {}).result != null]);
   const busyBg = n => (n.activity || []).some(a => a.status === "running");
+  // written to in the last 10 minutes (Claude running in a terminal, say): its messages and panel keep coming in
+  const recent = n => { const t = Date.parse(n.updated || ""); return t && Date.now() - t < 600000; };
   wireAct($("#ss-act", root));
   const drawAct = n => { const box = $("#ss-act", root); if (box) { const html = ssAct(n); if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; } } const one = $(".ss-one", root); if (one) one.classList.toggle("has-act", !!(n.activity || []).length); };
   sig = sigOf(d);
@@ -6027,10 +6133,10 @@ function wireSessions(root) {
       if (stick) conv.scrollTop = conv.scrollHeight;
     }
     if (ssLive(n.state)) ssPoll = setTimeout(refresh, n.state === "idle" ? 4000 : 1200);
-    else if (busyBg(n)) ssPoll = setTimeout(refresh, 5000);  // a terminal session's agents: keep watching
+    else if (busyBg(n) || recent(n)) ssPoll = setTimeout(refresh, 4000);  // a terminal session at work: keep watching
   }
   if (ssLive(d.state)) ssPoll = setTimeout(refresh, 1200);
-  else if (busyBg(d)) ssPoll = setTimeout(refresh, 5000);
+  else if (busyBg(d) || recent(d)) ssPoll = setTimeout(refresh, 4000);
 }
 
 /* Notifications: every long job (an AI review or answer, a fix run, a Linear ticket, a scan, the checks) is announced
@@ -6040,6 +6146,7 @@ const NOTES = { last: "", seen: localStorage.getItem("lfg.notes.seen") || "", ev
 const NOTE_ICON = { review: "review", diff: "review", fix: "runs", linear: "todos", checks: "checks", sonar: "checks" };
 async function openNote(ev) {
   closeBell();
+  if (await goOtherRepoTab(ev.repo, ev.href)) return;
   if (ev.repo && ev.repo !== state.repo && state.repos.some(r => r.id === ev.repo)) {
     state.repo = ev.repo; rememberRepo(ev.repo);
     const sel = $("#repo"); if (sel) sel.value = ev.repo;
@@ -6240,7 +6347,10 @@ async function init() {
   }
   const r = await api("repos");
   state.repos = r.repos || [];
-  if (!state.repos.some(x => x.id === state.repo)) state.repo = state.repos[0] ? state.repos[0].id : "";
+  if (!state.repos.some(x => x.id === state.repo)) {
+    if (TAB_REPO) { const root = (window.__LFG_DESKTOP_WORKSPACE__ || {}).root || ""; state.repos.push({ id: TAB_REPO, name: root.split("/").filter(Boolean).pop() || TAB_REPO.replace(/-[0-9a-f]{8}$/, ""), root }); }  // keep the tab's own repo
+    else state.repo = state.repos[0] ? state.repos[0].id : "";
+  }
   $("#repo").innerHTML = state.repos.map(x => `<option value="${esc(x.id)}" title="${esc(x.root || x.id)}" ${x.id === state.repo ? "selected" : ""}>${esc(x.name || x.id)}</option>`).join("") || "<option>no projects yet</option>";
   nativeTabTitle();
   if (wsBoot && wsBoot.repo) {
