@@ -378,8 +378,7 @@
   const RAIL = [
     ["agent", "spark", "Agent", "1"], ["explorer", "files", "Explorer", "2"], ["changes", "git", "Changes", "3"],
     ["search", "search", "Search", "⇧F"], ["sessions", "history", "Sessions", ""], ["work", "flag", "Issues", ""],
-    ["flows", "flow", "Flows", ""],
-  ];
+  ].concat(store.get("lfg.luxe.flows", false) ? [["flows", "flow", "Flows", ""]] : []);  // the flow builder: in progress, off by default
   // LFG Lite's pages, opened in the main area
   const RAIL_PAGES = [["review", "review", "Reviews"], ["brainpage", "brain", "Brain"], ["usage", "usage", "Usage"], ["lite", "grid", "All of LFG"]];
   function drawRail() {

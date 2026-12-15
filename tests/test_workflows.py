@@ -82,8 +82,8 @@ class ValidationTest(unittest.TestCase):
             W.validate(wf([node("bad id!")]))
 
     def test_required_config_for_pr_deploy_http(self):
-        with self.assertRaises(W.Invalid):
-            W.validate(wf([node("p", "git.pr")]))
+        # A git.pr with no title is valid: at run time it uses the run's PR_BODY.md (/lfg:ship writes it).
+        self.assertTrue(W.validate(wf([node("p", "git.pr")])))
         with self.assertRaises(W.Invalid):
             W.validate(wf([node("d", "deploy")]))
         with self.assertRaises(W.Invalid):

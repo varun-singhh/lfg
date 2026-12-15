@@ -813,3 +813,13 @@ body.has-sky .lx-main:not(.on-page) .home { background: transparent; }
 .menu button > .mi-sp { flex: 0 0 15px; width: 15px; height: 1px; }
 .menu button > .mi-t { flex: 1 1 auto; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu button > small { flex: none; margin-left: 10px; }
+
+/* Changes panel: the summary's buttons fit any width; the file rows line up */
+.chg-sum { min-width: 0; overflow: hidden; }
+.chg-sum .big { flex-wrap: wrap; min-width: 0; }
+.chg-sum .acts { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); min-width: 0; }
+.chg-sum .acts .btn { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; justify-content: center; }
+.chg-sum .acts .btn svg { flex: none; }
+#ch-list .row { min-width: 0; }
+#ch-list .row .gst { width: 14px; flex: none; text-align: center; }
+#ch-list .row .nm { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

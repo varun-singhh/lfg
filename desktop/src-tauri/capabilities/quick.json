@@ -1,0 +1,7 @@
+{
+  "identifier": "quick",
+  "description": "The floating Quick Ask box: it loads LFG's engine on a loopback port, starts a session, and asks the app to hide it or open the main window on that session. No shell, filesystem, or other remote access.",
+  "windows": ["quick"],
+  "remote": { "urls": ["http://127.0.0.1:*"] },
+  "permissions": ["core:default", "allow-quick-hide", "allow-quick-resize", "allow-quick-open"]
+}

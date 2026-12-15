@@ -2,6 +2,16 @@
 
 All notable changes to LFG. The version lives in `plugin/.claude-plugin/plugin.json`.
 
+## 2.0.0 (2026-12-15)
+### Added
+- **LFG Luxe, a new edition.** An editor-centred workspace in graphite with metal finishes (gold, silver, copper, graphite, green, blue) on what the AI does. The agent and Explorer sit beside the Editor, with a flight deck that runs Track, Orchestrate, Test, Review and Ship. LFG opens in Luxe; switch back to Lite any time from the menu-bar item or Settings. LFG Lite shows the news at most three times.
+- **Threads on a change.** Select lines in a diff (or press + by a line) and ask, explain, fix or test. Claude answers under the lines like a review comment; fold a thread, reply there, open it as a session, or delete it with its session. These sessions stay out of the Sessions list.
+- **One ⌘F.** Global search everywhere in Luxe; in the Editor it starts on **This file**.
+- **Terminal in Luxe** (⌘\`), the model can be changed mid-session, and a session menu: rename, pin, tags, fork, compact, end, delete.
+- **The window and menu-bar item name the edition and version**, such as "LFG Luxe 2.0.0".
+### Fixed
+- Long files scroll in the hosted Editor; the side panel resizes; long names, paths and buttons no longer overflow; text size no longer shifts the layout.
+
 ## 1.5.0 (2026-12-15)
 
 ### Added
