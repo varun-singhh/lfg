@@ -2731,9 +2731,10 @@
     const mod = e.metaKey || e.ctrlKey;
     const key = e.key.toLowerCase();
     if (mod && key === "s" && !e.altKey && !e.shiftKey) { e.preventDefault(); saveActive(); return; }
-    if (mod && key === "f" && e.shiftKey && !e.altKey) { e.preventDefault(); openPalette({ scope: "project" }); return; }
+    const luxe = document.documentElement.classList.contains("luxe-embed");  // LFG Luxe has the one ⌘F search
+    if (!luxe && mod && key === "f" && e.shiftKey && !e.altKey) { e.preventDefault(); openPalette({ scope: "project" }); return; }
     if (mod && e.shiftKey && key === "e" && !e.altKey) { e.preventDefault(); setPane("explorer", true); return; }
-    if (mod && key === "f" && !e.shiftKey && !e.altKey) { e.preventDefault(); openPalette({}); return; }
+    if (!luxe && mod && key === "f" && !e.shiftKey && !e.altKey) { e.preventDefault(); openPalette({}); return; }
     if ((mod && e.altKey && key === "f") || (e.ctrlKey && !e.metaKey && key === "h")) {
       e.preventDefault(); openPalette({ replace: true }); return;
     }
@@ -2755,5 +2756,18 @@
     open: openFile, save: saveActive, find: () => openPalette({}), search: () => openPalette({ scope: "project" }),
     active: navActive, back: navBack, forward: navForward,
     commands: openCommands, settings: openSettingsMenu, changes: () => setMode("changes"),
+    // LFG Luxe reads what you're looking at: the open file, and the selected lines (to attach to the chat)
+    current: () => {
+      const t = activeTab(), ta = ED.ta;
+      if (!t) return null;
+      const out = { path: t.path };
+      if (ta && ta.isConnected && ta.selectionStart !== ta.selectionEnd) {
+        const v = ta.value, a = ta.selectionStart, b = ta.selectionEnd;
+        out.sel = { from: v.slice(0, a).split("\n").length, to: v.slice(0, b).split("\n").length, text: v.slice(a, b) };
+      }
+      if (ta && ta.isConnected) out.line = ta.value.slice(0, ta.selectionStart).split("\n").length;
+      return out;
+    },
+    text: () => (ED.ta && ED.ta.isConnected ? ED.ta.value : ""),
   };
 })();

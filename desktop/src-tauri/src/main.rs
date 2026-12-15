@@ -1,4 +1,5 @@
 mod dialogs;
+mod edition;
 mod engine;
 mod notifications;
 mod spark;
@@ -23,7 +24,7 @@ use tauri_plugin_notification::NotificationExt;
 
 use engine::Engine;
 
-static QUITTING: AtomicBool = AtomicBool::new(false);
+pub(crate) static QUITTING: AtomicBool = AtomicBool::new(false);
 static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 
@@ -41,6 +42,7 @@ fn main() {
             quit_app,
             open_workspace,
             close_workspace,
+            show_welcome,
             list_workspaces,
             next_workspace_tab,
             previous_workspace_tab,
@@ -60,6 +62,7 @@ fn main() {
                     create_main(&handle, &info, &token)?;
                     install_menu(&handle)?;
                     tray::setup(&handle)?;
+                    refresh_edition_menu(&handle);
                     register_shortcuts(&handle)?;
                     start_status_thread(handle.clone());
                 }
@@ -122,6 +125,7 @@ const SHORTCUTS: &[(&str, &str, &str, &str)] = &[
     ("view", "refresh", "Refresh", "CmdOrCtrl+R"),
     ("view", "sidebar", "Toggle Sidebar", "CmdOrCtrl+\\"),
     ("view", "terminal", "Toggle Terminal", "CmdOrCtrl+`"),
+    ("view", "edition", "Switch to LFG Lite", "CmdOrCtrl+Shift+E"),
     ("view", "shortcuts", "Keyboard Shortcuts", "CmdOrCtrl+/"),
     ("go", "back", "Back", "CmdOrCtrl+["),
     ("go", "forward", "Forward", "CmdOrCtrl+]"),
@@ -233,13 +237,23 @@ fn install_menu(app: &AppHandle) -> tauri::Result<()> {
             "quick-ask" => {
                 tray::quick_ask(app);
             }
+            "edition" => {
+                edition::toggle(app);
+                refresh_edition_menu(app);
+            }
             action => send_shortcut(app, action),
         }
     });
     Ok(())
 }
 
-/// The LFG window the person is looking at: a focused workspace tab, else the main window.
+/// The View menu's edition item follows the current choice, so it always offers the other one.
+pub fn refresh_edition_menu<R: tauri::Runtime>(app: &AppHandle<R>) {
+    let label = if edition::stored(app) == edition::LUXE { "Switch to LFG Lite" } else { "Switch to LFG Luxe" };
+    if let Some(item) = app.menu().and_then(|m| m.get("m-edition")) {
+        let _ = item.as_menuitem().and_then(|i| i.set_text(label).ok());
+    }
+}
 fn focused_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     app.webview_windows()
         .into_values()
@@ -276,15 +290,16 @@ fn register_notifications(app: &AppHandle) {
 }
 
 fn create_main(app: &AppHandle, info: &engine::EngineInfo, token: &str) -> tauri::Result<()> {
-    let url: tauri::Url = info.base_url.parse().expect("valid local engine URL");
+    let url: tauri::Url = edition::launch_url(app, &info.base_url).parse().expect("valid local engine URL");
     let token_json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".into());
     let init = format!(
         "window.__LFG_DESKTOP__ = true; window.__LFG_DESKTOP_TOKEN__ = {token_json}; \
-         window.__LFG_DESKTOP_INFO__ = {};",
-        serde_json::to_string(info).unwrap_or_else(|_| "{}".into())
+         window.__LFG_DESKTOP_INFO__ = {}; {}",
+        serde_json::to_string(info).unwrap_or_else(|_| "{}".into()),
+        edition::sync_js(edition::stored(app))
     );
     WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-        .title("LFG")
+        .title(&edition::title(app))
         .inner_size(1280.0, 860.0)
         .min_inner_size(900.0, 620.0)
         .initialization_script(&init)
@@ -389,9 +404,22 @@ fn start_status_thread(app: AppHandle) {
                         .and_then(|p| p.get("active"))
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false),
+                    edition: d
+                        .get("edition")
+                        .and_then(|v| v.as_str())
+                        .map(edition::normalize)
+                        .unwrap_or(edition::LUXE)
+                        .to_string(),
                 };
                 if first || status != last {
+                    let edition_changed = status.edition != last.edition;
                     tray::refresh(&app, &status);
+                    if edition_changed {
+                        refresh_edition_menu(&app);
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.set_title(&edition::title(&app));
+                        }
+                    }
                     last = status.clone();
                     first = false;
                 }
@@ -561,6 +589,11 @@ fn close_workspace(app: AppHandle, label: String) -> Result<(), String> {
 #[tauri::command]
 fn list_workspaces() -> Value {
     workspaces::list_json()
+}
+
+#[tauri::command]
+fn show_welcome(app: AppHandle) -> Result<Value, String> {
+    workspaces::open_welcome(&app)
 }
 
 #[tauri::command]

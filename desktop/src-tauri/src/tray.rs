@@ -34,6 +34,8 @@ pub struct TrayStatus {
     /// When the session window resets (Unix seconds; 0 when unknown).
     pub limit_resets_at: f64,
     pub awake: bool,
+    /// Luxe or Lite, from the engine's `desktop_status`.
+    pub edition: String,
 }
 
 impl Default for TrayStatus {
@@ -54,6 +56,7 @@ impl Default for TrayStatus {
             limit_week_left: None,
             limit_resets_at: 0.0,
             awake: false,
+            edition: crate::edition::LUXE.into(),
         }
     }
 }
@@ -67,6 +70,7 @@ struct Rows {
     usage: IconMenuItem,
     wake: MenuItem,
     sleep: MenuItem,
+    edition: MenuItem,
 }
 
 thread_local! {
@@ -86,6 +90,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let usage = IconMenuItem::with_id("usage", &l.usage, true, Some(l.usage_icon()), None);
     let wake = item("wake", l.wake, !s.awake);
     let sleep = item("sleep", "Allow Sleep Now", s.awake);
+    let edition = item("edition", &l.edition, true);
     let menu = Menu::new();
     let sep = PredefinedMenuItem::separator;
     menu.append_items(&[
@@ -93,11 +98,12 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         &item("check-limits", "Check Limits Now", true), &sep(),
         &item("open", "Open LFG", true),
         &item("quick", "Quick Ask   ⌘⇧Space", true), &item("new-workspace", "Open Repo in New Tab…", true), &sep(),
+        &edition, &sep(),
         &wake, &sleep, &item("activity", "Open Activity Monitor", true), &sep(),
         &item("quit", "Quit LFG", true),
     ]).map_err(|e| tauri::Error::Anyhow(e.into()))?;
     let ns_menu = menu.ns_menu() as usize;
-    ROWS.with(|r| *r.borrow_mut() = Some(Rows { _menu: menu, header, needs, memory, usage, wake, sleep }));
+    ROWS.with(|r| *r.borrow_mut() = Some(Rows { _menu: menu, header, needs, memory, usage, wake, sleep, edition }));
 
     let icon = Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
     let tray = TrayIconBuilder::with_id(TRAY_ID)
@@ -143,6 +149,10 @@ fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
                 let _ = w.eval("window.dispatchEvent(new CustomEvent('lfg-open-workspace'))");
             }
         }
+        "edition" => {
+            crate::edition::toggle(app);
+            crate::refresh_edition_menu(app);
+        }
         "wake" => engine_post_async(app, "/api/save/desktop_keep_awake_for", r#"{"minutes":60}"#),
         "sleep" => engine_post_async(app, "/api/save/desktop_allow_sleep", "{}"),
         "activity" => engine_post_async(
@@ -161,6 +171,7 @@ struct Labels {
     memory: String,
     usage: String,
     wake: &'static str,
+    edition: &'static str,
     mem_rgba: Vec<u8>,
     usage_rgba: Vec<u8>,
 }
@@ -211,6 +222,7 @@ fn labels(s: &TrayStatus) -> Labels {
             }
         },
         wake: if s.awake { "Keeping Mac Awake ✓" } else { "Keep Mac Awake for 1 Hour" },
+        edition: if s.edition == crate::edition::LUXE { "Switch to LFG Lite" } else { "Switch to LFG Luxe" },
         mem_rgba: spark::draw(&s.memory_series, Some(1.0), mem_color),
         usage_rgba: spark::meter(
             s.limit_session_left.map(|l| l / 100.0),
@@ -255,6 +267,7 @@ pub fn refresh(app: &AppHandle, s: &TrayStatus) {
                 r.wake.set_text(l.wake);
                 r.wake.set_enabled(!st.awake);
                 r.sleep.set_enabled(st.awake);
+                r.edition.set_text(l.edition);
             }
         });
     });

@@ -34,7 +34,7 @@ ASSET_TYPES = {"html": "text/html", "js": "text/javascript", "css": "text/css", 
 PAGE_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
             "media-src 'self' https://github.com https://github-production-user-asset-6210df.s3.amazonaws.com; "
             "connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; "
-            "frame-ancestors 'none'")
+            "frame-ancestors 'self'")  # 'self': LFG Luxe shows Lite's pages in its own frame; no other site can
 # Tool-generated views (graphify graph/call-flow, code-review-graph graph) pull their chart libraries from
 # these CDNs. They may load scripts from there, but cannot send data anywhere: no fetch/XHR/beacons, no
 # images from other hosts, no forms, and they only render inside the dashboard.
@@ -109,7 +109,7 @@ def api(view, q):
                 return D.memory_snapshot(int(_arg(q, "limit") or 12))
             if view == "desktop_offer":
                 from . import desktop_install as DI
-                return DI.offer(fresh=_arg(q, "fresh") == "1")
+                return dict(DI.offer(fresh=_arg(q, "fresh") == "1"), luxe=D.luxe_available())
             if view in ("desktop_overview", "overview"):
                 from . import overview as O
                 return O.overview()
@@ -202,7 +202,17 @@ def api(view, q):
         return K.integrations_view()
     if view == "todos":
         from . import todos as T
-        return T.listing()
+        d = T.listing()
+        # The web page asks for one page at a time; without a limit it keeps the old full payload.
+        if (_arg(q, "limit") or "").isdigit():
+            page = max(0, int(_arg(q, "offset") or 0))
+            limit = max(1, min(500, int(_arg(q, "limit"))))
+            rows = d.get("todos") or []
+            d["total"] = len(rows)
+            d["offset"] = page
+            d["limit"] = limit
+            d["todos"] = rows[page:page + limit]
+        return d
     if view == "inbox":  # Needs you: everything waiting on you, across every project
         from . import inbox as I
         return I.listing(fresh=_arg(q, "fresh") == "1", count_only=_arg(q, "count") == "1")
@@ -239,6 +249,27 @@ def api(view, q):
     if view == "github":
         from . import ghstar
         return ghstar.view()
+    if view in ("workflows", "workflow", "workflow_runs"):
+        from . import workflows as W
+        wf_rid = _rid(q)
+        if view == "workflows":
+            return {"workflows": W.list_workflows(wf_rid)}
+        if view == "workflow_runs":
+            return {"runs": W.list_runs(_arg(q, "id"), int(_arg(q, "limit") or 20))}
+        return {"workflow": W.load_workflow(_arg(q, "id"), wf_rid)}
+    if view == "workflow_run":  # one run's live state (the run panel polls this)
+        from . import workflows as W
+        r = W.tail_run(_arg(q, "id"), int(_arg(q, "since") or 0))
+        if not r:
+            return {"available": False, "why": "that run is gone"}
+        return {"run": r}
+    if view == "luxe_ship":  # Luxe: where the branch stands (changes, commits ahead, its PR)
+        from . import luxe as LX
+        rid = _rid(q)
+        try:
+            return LX.state(dash.repo_root(rid) if rid else None, fresh=_arg(q, "fresh") == "1", rid=rid or "")
+        except LX.Invalid as e:
+            return {"available": False, "why": str(e)}
     if view in ("editor_tree", "editor_file", "editor_search", "editor_git", "editor_status",
                    "editor_symbol", "editor_blame"):  # the Editor page's files, inside the repo only
         from . import editor as E
@@ -332,6 +363,11 @@ def api(view, q):
         meta = _sess_meta()
         for s in out.get("sessions") or []:
             s.update(meta.get(str(s.get("id") or ""), {}))
+        if _arg(q, "all") != "1":  # threads and generated-text sessions open from where they were made,
+            # not from the Sessions list
+            out["threads"] = [s for s in out.get("sessions") or [] if s.get("thread")]
+            out["sessions"] = [s for s in out.get("sessions") or []
+                               if not s.get("thread") and not s.get("hidden")]
         return out
     if view == "session_find":  # a pasted session id (or `claude --resume <id>`, or a transcript path) to resume
         from . import claudesess as CS
@@ -403,6 +439,45 @@ MAX_UPLOAD = 28_000_000  # a file dropped on a session's composer, base64 in JSO
 
 
 def save(what, body):
+    if what in ("workflow_save", "workflow_delete", "workflow_run", "workflow_cancel", "workflow_resume",
+                "workflow_run_delete"):  # the Luxe flow builder: local, explicit, never auto-runs
+        from . import workflows as W
+        wf_rid = _rid({"repo": [str(body.get("repo") or "")]})
+        try:
+            if what == "workflow_save":
+                try:
+                    return {"ok": True, "workflow": W.save_workflow(body.get("workflow") or {}, wf_rid or "")}
+                except W.Invalid as e:
+                    return {"ok": False, "why": "; ".join(e.problems) if getattr(e, "problems", None) else str(e)}
+            if what == "workflow_delete":
+                return {"ok": True, "result": W.delete_workflow(str(body.get("id") or ""), wf_rid or "")}
+            if what == "workflow_run":
+                return {"ok": True, "run": W.start_run(str(body.get("id") or ""), body.get("params") or {}, wf_rid or "")}
+            if what == "workflow_cancel":
+                return {"ok": True, "result": W.cancel_run(str(body.get("run") or body.get("id") or ""))}
+            if what == "workflow_resume":
+                return {"ok": True, "result": W.resume_run(str(body.get("run") or body.get("id") or ""),
+                                                            str(body.get("choice") or ""), bool(body.get("confirm")))}
+            return {"ok": True, "result": W.delete_run(str(body.get("run") or body.get("id") or ""))}
+        except (W.Invalid, ValueError) as e:
+            raise S.Invalid(str(e)) from None
+    if what in ("luxe_draft", "luxe_commit", "luxe_pr"):  # Luxe's finishing moves; a PR after the user confirmed it
+        from . import luxe as LX
+        rid = _rid({"repo": [str(body.get("repo") or "")]})
+        root = dash.repo_root(rid) if rid else None
+        try:
+            if what == "luxe_draft":
+                return LX.draft(root, "pr" if body.get("kind") == "pr" else "commit", body.get("hint") or "")
+            if what == "luxe_draft_session":
+                return LX.draft_session(rid, root, "pr" if body.get("kind") == "pr" else "commit")
+            if what == "luxe_packet":
+                return LX.packet(rid or "")
+            if what == "luxe_commit":
+                return LX.commit(root, body.get("title"), body.get("body") or "", rid=rid or "")
+            return LX.create_pr(root, body.get("title"), body.get("body") or "", bool(body.get("draft")),
+                                str(body.get("branch") or ""), rid=rid or "")
+        except LX.Invalid as e:
+            raise S.Invalid(str(e)) from None
     if what.startswith("desktop_"):  # local desktop actions; external writes still belong to their own confirmations
         from . import desktop as D
         try:
@@ -629,8 +704,12 @@ def session_action(what, body):
     sid = str(body.get("id") or "")
     try:
         if what == "sess_start":
-            return CS.start(rid, root, body.get("text"), body.get("model"), body.get("mode") or "default",
-                            where=body.get("where"), attachments=body.get("attachments"))
+            th = _thread_meta(body.get("thread")) if body.get("thread") else None
+            r = CS.start(rid, root, body.get("text"), body.get("model"), body.get("mode") or "default",
+                         where=body.get("where"), attachments=body.get("attachments"))
+            if th and isinstance(r, dict) and r.get("id"):  # a thread on a change: hidden from the Sessions list
+                _sess_meta_set({"id": r["id"], "thread": th})
+            return r
         if what == "sess_upload":
             return CS.upload(body.get("name"), str(body.get("type") or ""), body.get("data"))
         if what == "sess_fork":
@@ -660,6 +739,8 @@ def session_action(what, body):
             CS.live(sid).decide(str(body.get("request") or ""), str(body.get("decision") or ""),
                                 answers=body.get("answers"), message=str(body.get("message") or ""))
             return {"saved": True}
+        if what == "sess_model":
+            return CS.set_model(sid, body.get("model"))
         if what == "sess_mode":
             CS.live(sid).set_mode(str(body.get("mode") or ""))
             return {"saved": True}
@@ -686,6 +767,21 @@ def session_action(what, body):
                 raise CS.Invalid(str(e)) from None
         if what == "sess_delete":  # moved to ~/.lfg/trash/sessions, after you confirmed
             return CS.delete(rid, root, body.get("ids"))
+        if what == "thread_delete":  # a thread on a change, and its session (ended first if it's running)
+            lv = CS._LIVE.get(sid) if re.match(r"^[0-9a-f-]{36}$", sid) else None
+            if lv and lv.state not in ("ended", "saved"):
+                lv.stop()
+                for _ in range(30):
+                    if lv.state in ("ended", "saved"):
+                        break
+                    time.sleep(0.1)
+            r = CS.delete(rid, root, [sid])
+            meta = _sess_meta()
+            if r.get("deleted") or not CS.transcript(sid, root):
+                meta.pop(sid, None)
+                C.write_json(_sess_meta_path(), meta)
+                r["removed"] = True
+            return r
         if what == "sess_rename":  # as Claude Code's /rename: the terminal and the desktop app see it too
             return CS.rename(sid, root, body.get("title"))
     except CS.Invalid as e:
@@ -729,6 +825,24 @@ def _sess_meta():
     return m if isinstance(m, dict) else {}
 
 
+def _thread_meta(t):
+    """{path, from, to, kind, q}: the lines of a change a thread is about, or None. Small and checked."""
+    if not isinstance(t, dict):
+        return None
+    path = str(t.get("path") or "")[:400]
+    if not path or "\x00" in path:
+        raise S.Invalid("a thread needs the file it's about")
+    try:
+        a, b = int(t.get("from") or 0), int(t.get("to") or 0)
+    except (TypeError, ValueError):
+        raise S.Invalid("a thread needs the lines it's about") from None
+    kind = str(t.get("kind") or "ask")
+    if kind not in ("ask", "explain", "fix", "test"):
+        kind = "ask"
+    return {"path": path, "from": max(0, a), "to": max(a, b), "kind": kind, "q": str(t.get("q") or "")[:600],
+            "at": int(time.time())}
+
+
 def _sess_meta_set(body):
     """{id, pinned?, labels?}: your pin and tags for a session, saved in ~/.lfg/state/session-meta.json."""
     sid = str(body.get("id") or "")
@@ -738,6 +852,10 @@ def _sess_meta_set(body):
     cur = dict(meta.get(sid) or {})
     if "pinned" in body:
         cur["pinned"] = bool(body.get("pinned"))
+    if "thread" in body:
+        cur["thread"] = _thread_meta(body.get("thread"))
+    if "hidden" in body:
+        cur["hidden"] = bool(body.get("hidden"))
     if "labels" in body:
         labels = []
         for x in body.get("labels") or []:
@@ -1047,6 +1165,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         u = urllib.parse.urlsplit(self.path)
         if u.path in ("/", "/index.html"):
             return self._asset("index.html")
+        if u.path in ("/luxe", "/luxe/"):  # LFG Luxe Edition: the editor-centred workspace
+            return self._asset("luxe.html")
         if u.path == "/quick":  # LFG Desktop's floating Quick Ask box
             return self._asset("quick.html")
         if u.path.startswith("/assets/"):

@@ -2525,3 +2525,4 @@ body.rail .nav-n { position: absolute; top: 1px; right: 3px; margin: 0; min-widt
 .fr-opt:has(input:checked) { border-color: var(--blue); background: var(--active); }
 .fr-opt input { flex: none; margin-top: 3px; width: auto; }
 .fr-opt > span { display: grid; gap: 2px; }
+.gs-segs, .gs-input, .gs-foot { flex: none; }

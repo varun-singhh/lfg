@@ -1,7 +1,7 @@
 """Global search for the dashboard: one read-only query across every repo LFG knows.
 
 Kinds: code (git grep), symbols (the code graphs when they exist, else the Editor's definition patterns),
-prs (the Reviews page's cached lists), issues (the dev-graph mirror the Issues page reads), sessions
+prs (the Reviews page's cached lists), issues (your todos, with the Linear tickets on them), sessions
 (Claude Code transcripts), worktrees, and docs & knowledge. A search never edits a repo, starts a graph
 build or a review, or writes a cache of its own: it only reads what LFG already has."""
 import concurrent.futures
@@ -321,31 +321,44 @@ def _prs(q, limit):
 # ---------------------------------------------------------------- issues
 
 def _issues(q, limit):
+    """The todos and their Linear tickets — the same list the Todos page and Luxe's Issues panel show.
+    Read-only: it never refreshes a ticket or writes the todos store, so a keystroke can't touch Linear."""
+    from . import todos as T
+    try:
+        rows = T._load().get("todos") or []
+    except Exception:
+        rows = []
+    names = {}
+    try:
+        names = {r.get("id"): r.get("name") for r in dash.repos().get("repos") or []}
+    except Exception:
+        pass
+    ql = q.lower()
     groups = []
-    for rid, _root, name in _known_repos():
-        try:
-            d = dash.issues(rid)
-        except Exception:
+    for t in rows:
+        if not isinstance(t, dict):
             continue
-        if not isinstance(d, dict) or d.get("available") is False:
+        lin = t.get("linear") if isinstance(t.get("linear"), dict) else {}
+        key = str(lin.get("key") or "")
+        title = str(t.get("text") or "").strip()
+        notes = str(t.get("notes") or "")
+        if ql not in (key + " " + title + " " + notes).lower():
             continue
-        ws = d.get("linear_workspace") or ""
-        items = []
-        for i in d.get("issues") or []:
-            if not isinstance(i, dict):
-                continue
-            key = str(i.get("legacyRef") or i.get("slug") or "")
-            title = str(i.get("title") or key)
-            if q.lower() not in (key + " " + title).lower():
-                continue
-            url = ""
-            if ws and re.match(r"^[A-Za-z][A-Za-z0-9]+-\d+$", key):
+        status = str(t.get("status") or "todo").replace("_", " ")
+        url = str(lin.get("url") or "")
+        if not url and re.match(r"^[A-Z][A-Z0-9]*-\d+$", key):
+            ws = str((C.config().get("linear") or {}).get("workspace") or "")
+            if ws:
                 url = "https://linear.app/%s/issue/%s" % (ws, key)
-            items.append({"title": title, "sub": " · ".join(x for x in (key, str(i.get("status") or "")) if x),
-                          "path": "", "line": 0, "href": "#issues", "url": url, "key": key,
-                          "preview": title})
-        if items:
-            groups.append({"repo": rid, "name": name, "items": items})
+        rid = str(t.get("repo") or "")
+        item = {"title": title or key, "sub": " · ".join(x for x in (key, status) if x),
+                "path": "", "line": 0, "href": "#todos/" + str(t.get("id") or ""), "url": url,
+                "key": key, "preview": title or key}
+        g = next((g for g in groups if g["repo"] == rid), None)
+        if g is None:
+            g = {"repo": rid, "name": names.get(rid) or ("Todos" if not rid else rid), "items": []}
+            groups.append(g)
+        g["items"].append(item)
     groups, capped = _cap(groups, limit)
     return _result("issues", q, groups, capped)
 

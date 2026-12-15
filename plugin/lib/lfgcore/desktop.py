@@ -28,6 +28,7 @@ PREF_DEFAULTS = {
     "global_quick_ask": True,
     "preferred_editor": "auto",   # auto | vscode | cursor
     "iterm_profile": "Default",
+    "edition": "lite",             # lite | luxe: which LFG the desktop app opens in
 }
 _PREF_KEYS = set(PREF_DEFAULTS)
 _BOOL_PREFS = {"tray", "notifications", "memory_monitor", "memory_auto_pause", "memory_alerts",
@@ -100,6 +101,8 @@ def preferences():
             out[k] = bool(out[k])
     if out["preferred_editor"] not in ("auto", "vscode", "cursor"):
         out["preferred_editor"] = "auto"
+    if out["edition"] not in ("lite", "luxe"):
+        out["edition"] = "lite"
     out["iterm_profile"] = _one_line(out["iterm_profile"], 80) or "Default"
     out["keep_awake_until"] = _one_line(out["keep_awake_until"], 40)
     return out
@@ -118,6 +121,8 @@ def save_preferences(values):
             cur[k] = v
         elif k == "preferred_editor" and v in ("auto", "vscode", "cursor"):
             cur[k] = v
+        elif k == "edition" and v in ("lite", "luxe"):
+            cur[k] = v
         elif k == "iterm_profile":
             cur[k] = _one_line(v, 80) or "Default"
         elif k == "keep_awake_until":
@@ -134,6 +139,11 @@ def _one_line(value, limit=200):
 def _plugin_version():
     p = os.path.join(C.PLUGIN_DIR, ".claude-plugin", "plugin.json")
     return str((C.read_json(p, {}) or {}).get("version") or C.VERSION)
+
+
+def luxe_available():
+    """Is LFG Luxe part of this LFG? (It ships from 2.0.0; the browser banner only offers it when it exists.)"""
+    return os.path.isfile(os.path.join(C.PLUGIN_DIR, "lib", "lfgcore", "ui_assets", "luxe.html"))
 
 
 def _live_sessions():
@@ -237,14 +247,17 @@ def status():
     """Cheap tray/status payload: no repo scans, tool detection, or process listing."""
     prefs = preferences()
     return {"ok": True, "api": API_VERSION, "version": _plugin_version(),
+            "luxe": luxe_available(),
             "live_sessions": len(_live_sessions()),
             "active_sessions": len(_active_sessions()),
             "needs_you": len([x for x in _live_sessions() if x.state == "needs-you"]),
+            "edition": prefs["edition"],
             "preferences": {"close_to_tray": prefs["close_to_tray"],
                             "notifications": prefs["notifications"],
                             "tray": prefs["tray"],
                             "keep_awake": prefs["keep_awake"],
-                            "memory_alerts": prefs["memory_alerts"]},
+                            "memory_alerts": prefs["memory_alerts"],
+                            "edition": prefs["edition"]},
             "need": _first_need(),
             "memory": _memory_status(),
             "usage": _usage_status(),

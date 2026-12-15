@@ -2,7 +2,7 @@
 (h => { if (!h || h === "#" || /^#(lfg|onboarding|unlock=)/.test(h)) document.body.classList.add("bare"); })(location.hash);
 /* Appearance (Settings → Appearance), kept per browser: mode, a light and a dark theme, accent, density, text size,
    glow and motion. Applied before the first paint, and again when the system switches light/dark. */
-const AP_DEFAULT = { mode: "system", light: "lfg", dark: "graphite", accent: "orange", density: "comfortable", text: "m", glow: "on", motion: "on", sky: "constellations", material: window.__LFG_DESKTOP__ ? "glass" : "solid" };
+const AP_DEFAULT = { mode: "system", light: "lfg", dark: "graphite", accent: "orange", density: "comfortable", text: "m", glow: "on", motion: "on", sky: "milkyway", material: window.__LFG_DESKTOP__ ? "glass" : "solid" };
 function apRead() {
   try {
     const saved = JSON.parse(localStorage.getItem("lfg.appearance") || "{}");
@@ -10,8 +10,11 @@ function apRead() {
     return Object.assign({}, AP_DEFAULT, saved);
   } catch (e) { return Object.assign({}, AP_DEFAULT); }
 }
+const LUXE_EMBED = document.documentElement.classList.contains("luxe-embed");
+const LUXE_FINISHES = [["gold", "#d8b46a"], ["silver", "#c3c7cf"], ["copper", "#f08a4b"], ["graphite", "#8e8e94"], ["green", "#6cc79a"], ["blue", "#7ea7e6"]];
 function apApply(a) {
   a = a || apRead();
+  if (LUXE_EMBED) a = Object.assign({}, a, { mode: "dark", dark: "graphite", light: "graphite", material: "solid" });  // LFG Luxe is dark graphite
   const dark = a.mode === "dark" || (a.mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
   const r = document.documentElement.dataset;
   r.mode = dark ? "dark" : "light"; r.theme = dark ? a.dark : a.light;
@@ -207,13 +210,44 @@ function stat(k, v, s) {
 /* table(rows, cols, opts): cols = [{k, label, num, html: row => string, sort: row => value}] */
 let TID = 0;
 const TABLES = {};
+/* Pager state: which page of each long list this browser is on. Kept in sessionStorage so a reload, Back,
+   or a route change lands where you were, while the DOM only ever holds one page. */
+const PAGE_SIZE = 50;
+function pageState(id) {
+  try { return Math.max(0, +(JSON.parse(sessionStorage.getItem("lfg.pages") || "{}")[id] || 0)); } catch (e) { return 0; }
+}
+function savePageState(id, page) {
+  try {
+    const all = JSON.parse(sessionStorage.getItem("lfg.pages") || "{}");
+    all[id] = page;
+    sessionStorage.setItem("lfg.pages", JSON.stringify(all));
+  } catch (e) { /* private window */ }
+}
+function pagerHtml(id, page, pages, total) {
+  if (pages <= 1) return "";
+  return `<div class="pager" role="navigation" aria-label="Pages"><button class="btn small" data-page="${id}" data-go="prev" ${page <= 0 ? "disabled" : ""}>← Prev</button>
+    <span class="pager-n">${page + 1} / ${pages}</span><button class="btn small" data-page="${id}" data-go="next" ${page >= pages - 1 ? "disabled" : ""}>Next →</button>
+    <span class="grow"></span><span class="muted small">${n(total)} total</span></div>`;
+}
+function wirePager(id, page, pages, draw) {
+  const host = document.getElementById(id + "-page");
+  if (!host) return;
+  host.innerHTML = pagerHtml(id, page, pages, TABLES[id] ? TABLES[id].rows.length : 0);
+  $$("[data-page]", host).forEach(b => b.onclick = () => {
+    const next = b.dataset.go === "next" ? Math.min(pages - 1, page + 1) : Math.max(0, page - 1);
+    if (next === page) return;
+    if (TABLES[id]) TABLES[id].page = next;
+    savePageState(id, next);
+    draw();
+  });
+}
 function table(rows, cols, opts = {}) {
   const id = "t" + ++TID;
   if (!rows || !rows.length) return empty(opts.emptyTitle || "Nothing here yet", opts.emptyBody || "");
-  TABLES[id] = { rows, cols, opts, sort: opts.sort || null, dir: opts.dir || -1, filter: "" };
+  TABLES[id] = { rows, cols, opts, sort: opts.sort || null, dir: opts.dir || -1, filter: "", page: pageState(id) };
   const tools = rows.length > 15 && opts.filter !== false ?
     `<div class="table-tools"><input type="search" placeholder="Search…" data-filter="${id}"><span class="count" id="${id}-count"></span></div>` : "";
-  return `${tools}<div class="table-wrap"><table id="${id}"></table></div>`;
+  return `${tools}<div class="table-wrap"><table id="${id}"></table></div><div id="${id}-page"></div>`;
 }
 function drawTable(id) {
   const t = TABLES[id], el = document.getElementById(id);
@@ -229,13 +263,17 @@ function drawTable(id) {
       return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y))) * t.dir;
     });
   }
-  const shown = rows.slice(0, t.opts.limit || 500);
+  const size = t.opts.pageSize || PAGE_SIZE;
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  const page = Math.min(t.page || 0, pages - 1);
+  const shown = rows.slice(page * size, page * size + size);
   el.innerHTML = `<thead><tr>${t.cols.map(c => `<th data-k="${esc(c.k)}" class="${c.num ? "num" : ""} ${t.sort === c.k ? (t.dir > 0 ? "sorted-asc" : "sorted-desc") : ""}">${esc(c.label)}</th>`).join("")}</tr></thead>
     <tbody>${shown.map(r => `<tr class="${t.opts.onRow ? "click" : ""}" data-i="${t.rows.indexOf(r)}">${t.cols.map(c => `<td class="${c.num ? "num" : ""}">${c.html ? c.html(r) : c.num ? n(r[c.k]) : esc(r[c.k])}</td>`).join("")}</tr>`).join("")}</tbody>`;
   const cnt = document.getElementById(id + "-count");
   if (cnt) cnt.textContent = rows.length === t.rows.length ? plural(rows.length, "item") : `${n(rows.length)} of ${n(t.rows.length)}`;
-  $$("th", el).forEach(th => th.onclick = () => { const k = th.dataset.k; t.dir = t.sort === k ? -t.dir : -1; t.sort = k; drawTable(id); });
+  $$("th", el).forEach(th => th.onclick = () => { const k = th.dataset.k; t.dir = t.sort === k ? -t.dir : -1; t.sort = k; t.page = 0; savePageState(id, 0); drawTable(id); });
   if (t.opts.onRow) $$("tbody tr", el).forEach(tr => tr.onclick = () => t.opts.onRow(t.rows[+tr.dataset.i]));
+  wirePager(id, page, pages, () => drawTable(id));
 }
 function mountTables(root = document) {
   $$("table[id^=t]", root).forEach(el => drawTable(el.id));
@@ -956,6 +994,7 @@ function settingsAppearance() {
     <span class="ap-prev" style="background:${pg}"><i class="s" style="background:${sd}"></i><span class="c" style="background:${sf};box-shadow:0 0 0 1px ${tx}1a"><b style="background:${tx}"></b><b style="background:${tx}55"></b><b class="a" style="background:var(--blue)"></b></span></span>
     <span class="ap-name">${esc(name)}<span class="muted">${esc(about)}</span></span></button>`;
   const row = (label, help, ctl) => `<div class="set-row"><div><div class="set-label">${label}</div>${help ? `<div class="set-help">${help}</div>` : ""}</div><div class="set-input">${ctl}</div></div>`;
+  if (LUXE_EMBED) return settingsAppearanceLuxe(a, seg, row);
   return `<div class="set-section"><h4>Mode</h4>${row("Light or dark", "System follows your computer's setting.", seg("mode", [["system", "System"], ["light", "Light"], ["dark", "Dark"]]))}</div>
     <div class="set-section"><h4>Light theme</h4><div class="ap-grid">${AP_THEMES.light.map(t => card("light", t)).join("")}</div><p class="muted small">Used in light mode.</p></div>
     <div class="set-section"><h4>Dark theme</h4><div class="ap-grid">${AP_THEMES.dark.map(t => card("dark", t)).join("")}</div><p class="muted small">Used in dark mode.</p></div>
@@ -976,6 +1015,33 @@ document.addEventListener("click", e => {
   const b = e.target.closest("[data-ap]");
   if (b) { apSet(b.dataset.ap, b.dataset.v); $$(`[data-ap="${b.dataset.ap}"]`).forEach(x => x.classList.toggle("on", x === b)); return; }
   if (e.target.closest("[data-ap-reset]")) { try { localStorage.removeItem("lfg.appearance"); } catch (err) { /* ignore */ } apApply(); apFavicon(); route({ soft: true }); }
+});
+/* LFG Luxe: always dark graphite. The finish is Luxe's metal (also at its top right); the sky is drawn in silver. */
+function settingsAppearanceLuxe(a, seg, row) {
+  let fin = "gold";
+  try { fin = localStorage.getItem("lfg.luxe.accent") || "gold"; } catch (e) { /* private window */ }
+  return `<div class="set-section"><h4>Sky</h4><p class="muted small">A very faint backdrop, always in silver in LFG Luxe.</p>
+      <div class="sky-grid">${((window.lfgSky && window.lfgSky.list) || [["none", "None"]]).map(([v, l]) =>
+        `<button class="sky-opt${(a.sky || "none") === v ? " on" : ""}" data-ap="sky" data-v="${v}">${v === "none" ? '<span class="sky-prev sky-p-none"></span>' : `<canvas class="sky-prev" data-sky-prev="${v}"></canvas>`}<span>${l}</span></button>`).join("")}</div></div>
+    <div class="set-section"><h4>Look and feel</h4>
+      ${row("Finish", "The metal on what the AI does and on Ship. Also at the top right of LFG Luxe.", `<div class="ap-acc">${LUXE_FINISHES.map(([v, c]) => `<button class="${fin === v ? "on" : ""}" data-luxe-finish="${v}" style="background:linear-gradient(135deg, #fff8, ${c} 50%, #0006)" title="${v}" aria-label="${v}"></button>`).join("")}</div>`)}
+      ${row("Density", "Compact fits more rows on screen.", seg("density", [["comfortable", "Comfortable"], ["compact", "Compact"]]))}
+      ${row("Text size", "", seg("text", [["s", "Small"], ["m", "Default"], ["l", "Large"]]))}
+      ${row("Motion", "Animations and transitions.", seg("motion", [["on", "On"], ["off", "Reduced"]]))}
+    </div>
+    <div class="set-actions"><button class="btn" data-ap-reset>Reset to default</button><span class="muted small">Saved in this browser, for LFG Luxe and LFG Lite.</span></div>`;
+}
+document.addEventListener("click", e => {
+  const f = e.target.closest("[data-luxe-finish]");
+  if (!f) return;
+  try { if (window.parent && window.parent !== window && window.parent.__luxeFinish) window.parent.__luxeFinish(f.dataset.luxeFinish); else localStorage.setItem("lfg.luxe.accent", f.dataset.luxeFinish); } catch (err) { /* */ }
+  $$("[data-luxe-finish]").forEach(x => x.classList.toggle("on", x === f));
+});
+addEventListener("lfg-luxe-finish", () => {  // the finish changed at Luxe's top right
+  let fin = "";
+  try { fin = localStorage.getItem("lfg.luxe.accent") || ""; } catch (e) { /* */ }
+  $$("[data-luxe-finish]").forEach(x => x.classList.toggle("on", x.dataset.luxeFinish === fin));
+  if (window.lfgSky && window.lfgSky.apply) window.lfgSky.apply();
 });
 function settingsSidebar() {
   return `<div class="set-section"><h4>Sidebar</h4>
@@ -1541,6 +1607,44 @@ async function offerTours() {
       promo.innerHTML = "";
       if (r.ok && b.dataset.sug === "yes") { applyPages(r); location.hash = "#" + sug.pages[0]; }
     });
+    return;
+  }
+  // LFG Luxe: a premium banner for existing Lite users (browser and Lite in the desktop app). It opens the
+  // desktop app in Luxe; the browser stays Lite. Shown until it's used or dismissed.
+  const luxeOffer = await (async () => {
+    if (seen("luxe-offer") === "closed") return null;
+    try { if (localStorage.getItem("lfg.edition") === "luxe") return null; } catch (e) { /* private */ }
+    try { return await api("desktop_offer"); } catch (e) { return null; }
+  })();
+  if (luxeOffer && luxeOffer.luxe) {
+    const installed = !!luxeOffer.installed;
+    const desktop = !!window.__LFG_DESKTOP__;
+    const again = (() => { try { return +localStorage.getItem("lfg.luxe.offer.n") || 0; } catch (e) { return 0; } })();
+    try { localStorage.setItem("lfg.luxe.offer.n", String(again + 1)); } catch (e) { /* private */ }
+    promo.innerHTML = `<div class="promo luxe-promo" role="region" aria-label="LFG Luxe">
+      <span class="luxe-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2.5c.5 4.6 2.9 7 9.5 9.5-6.6 2.5-9 4.9-9.5 9.5-.5-4.6-2.9-7-9.5-9.5 6.6-2.5 9-4.9 9.5-9.5Z"/></svg></span>
+      <div class="grow"><div class="promo-title"><b>LFG Luxe</b><span class="tag">Premium</span></div>
+        <div class="promo-text">The editor-centred workspace: your code in the middle, the agent beside it, and one-click review and ship. ${installed ? "Open LFG Desktop in Luxe." : "Install LFG Desktop to try Luxe."}</div></div>
+      <div class="promo-actions"><button class="btn small primary" data-luxe="open">${installed ? "Switch to Luxe" : "Get LFG Luxe"}</button>
+        <button class="icon-btn" data-luxe="close" aria-label="Close" title="Don't show again">&times;</button></div></div>`;
+    $('[data-luxe="close"]', promo).onclick = () => { remember("luxe-offer", "closed"); promo.innerHTML = ""; };
+    $('[data-luxe="open"]', promo).onclick = async e => {
+      const b = e.currentTarget; b.disabled = true;
+      try {
+        if (desktop && window.__LFG_EDITION__) { await window.__LFG_EDITION__.set("luxe"); return; }
+        if (installed) {
+          const r = await save("desktop_install_open", {});
+          if (!r.ok) throw new Error(r.why || "Couldn't open LFG Desktop");
+          toastText("Opening LFG Desktop in Luxe…");
+        } else {
+          const r = await save("desktop_install", { confirmed: true });
+          if (!r.ok) throw new Error(r.why || "Couldn't start the download");
+          toastText("Downloading LFG Desktop…");
+        }
+        remember("luxe-offer", "opened");
+        promo.innerHTML = "";
+      } catch (err) { b.disabled = false; toastText(err.message || "Couldn't open LFG Luxe"); }
+    };
     return;
   }
   // Dictate off: a banner on every page until it is turned on or closed (new installs and updates alike)
@@ -3817,11 +3921,15 @@ PAGES.todos = async arg => {
   const tab = TD_TABS.find(x => x[0] === state.tdTab) || TD_TABS[0], repo = state.tdRepo || "";
   const mine = d.todos.filter(t => !repo || t.repo === repo);
   const count = sts => mine.filter(t => sts.includes(t.status)).length;
-  const groups = tab[2].map(st => [st, mine.filter(t => t.status === st)]).filter(([, xs]) => xs.length);
   const tabs = `<div class="tabs td-tabs" role="tablist">${TD_TABS.map(([k, label, sts]) => `<button class="tab${k === tab[0] ? " on" : ""}" role="tab" aria-selected="${k === tab[0]}" data-td-tab="${k}">${label}<span class="n">${count(sts)}</span></button>`).join("")}</div>`;
   const filter = `<button class="btn small td-filter${repo ? " on" : ""}" data-td-repo>${icon("folder")}${repo ? esc(repoName(repo)) : "All projects"}${icon("chev")}</button>`;
-  const body = groups.length ? groups.map(([st, xs]) => `<div class="tdg"><span class="tdg-ico">${stIcon(TD_TYPE[st])}</span>${TD_SAY[st]}<span class="tdg-n">${xs.length}</span></div>${xs.map(tdRow).join("")}`).join("")
-    : `<div class="td-empty">${tab[0] === "active" ? "Nothing to do. Add one above; it's tagged with the project you're in." : `No ${tab[1].toLowerCase()} todos${repo ? " in this project" : ""}.`}</div>`;
+  const inTab = tab[2].flatMap(st => mine.filter(t => t.status === st));
+  const pages = Math.max(1, Math.ceil(inTab.length / PAGE_SIZE));
+  state.tdPage = Math.min(state.tdPage || 0, pages - 1);
+  const pageRows = inTab.slice(state.tdPage * PAGE_SIZE, state.tdPage * PAGE_SIZE + PAGE_SIZE);
+  const groups = tab[2].map(st => [st, pageRows.filter(t => t.status === st)]).filter(([, xs]) => xs.length);
+  const body = (groups.length ? groups.map(([st, xs]) => `<div class="tdg"><span class="tdg-ico">${stIcon(TD_TYPE[st])}</span>${TD_SAY[st]}<span class="tdg-n">${count([st])}</span></div>${xs.map(tdRow).join("")}`).join("")
+    : `<div class="td-empty">${tab[0] === "active" ? "Nothing to do. Add one above; it's tagged with the project you're in." : `No ${tab[1].toLowerCase()} todos${repo ? " in this project" : ""}.`}</div>`) + pagerHtml("todos", state.tdPage, pages, inTab.length);
   return `${head("Todos", "Things to do, across all your projects. Click one to see everything about it; make it a Linear ticket when it needs one.")}
     <form class="td-add" data-td-add><span class="td-add-ico">${icon("plus")}</span><input type="text" id="td-new" placeholder="Add a todo and press Enter" maxlength="300" autocomplete="off"><button class="btn primary">Add</button></form>
     <div class="td-bar">${tabs}<span class="grow"></span>${filter}</div>
@@ -3855,7 +3963,10 @@ function wireTodos(root) {
   const byId = Object.fromEntries(d.todos.map(t => [t.id, t]));
   const form = $("[data-td-add]", root);
   if (form) form.onsubmit = async e => { e.preventDefault(); const i = $("#td-new", root); if (!i.value.trim()) return; const r = await tdAct("todo_add", { text: i.value, repo: state.repo }); if (r.ok) { i.value = ""; if (!["active", "all"].includes(state.tdTab || "active")) state.tdTab = "active"; await tdReload(); const n = $("#td-new"); if (n) n.focus(); } };
-  $$("[data-td-tab]", root).forEach(b => b.onclick = () => { state.tdTab = b.dataset.tdTab; tdReload(); });
+  $$("[data-td-tab]", root).forEach(b => b.onclick = () => { state.tdTab = b.dataset.tdTab; state.tdPage = 0; tdReload(); });
+  $$(".pager [data-page]", root).forEach(b => b.onclick = () => {
+    state.tdPage = b.dataset.go === "next" ? (state.tdPage || 0) + 1 : Math.max(0, (state.tdPage || 0) - 1); tdReload();
+  });
   const rf = $("[data-td-repo]", root);
   if (rf) rf.onclick = () => {
     const repos = [...new Set(d.todos.map(t => t.repo).filter(Boolean))];
@@ -5267,7 +5378,10 @@ function ssNew(sug) {
 function ssAll(list) {
   const f = state.ssFilter || "mine", all = list.sessions || [];
   const stale = all.filter(ssStale), picking = f === "stale";
-  const pick = picking ? stale : all.filter(s => f === "all" || (f === "side" ? ssSide(s) : f === "background" ? s.source === "background" : s.source !== "background" && !ssSide(s)));
+  const picked = picking ? stale : all.filter(s => f === "all" || (f === "side" ? ssSide(s) : f === "background" ? s.source === "background" : s.source !== "background" && !ssSide(s)));
+  const ssPages = Math.max(1, Math.ceil(picked.length / PAGE_SIZE));
+  state.ssPage = Math.min(state.ssPage || 0, ssPages - 1);
+  const pick = picked.slice(state.ssPage * PAGE_SIZE, state.ssPage * PAGE_SIZE + PAGE_SIZE);
   const day = t => { const d = (Date.now() - new Date(t || 0)) / 864e5; return d < 1 ? "Today" : d < 7 ? "This week" : d < 31 ? "This month" : "Earlier"; };
   const old = pick.filter(ssStale);  // older than a week: these can be picked and deleted together, in any tab
   const gOf = s => s.pinned ? "Pinned" : ssSide(s) && f !== "side" ? "Side chats" : ssLive(s.state) ? "Live here" : day(s.updated);
@@ -5282,7 +5396,7 @@ function ssAll(list) {
       <span class="seg">${chip("mine", "Yours", all.filter(s => s.source !== "background").length)}${chip("background", "Background", all.filter(s => s.source === "background").length)}${all.some(ssSide) ? chip("side", "Side chats", all.filter(ssSide).length) : ""}${chip("all", "All", all.length)}${stale.length || picking ? chip("stale", "Stale", stale.length) : ""}</span></div>
     ${old.length ? `<div class="rv-bulk ss-stalebar"><label class="rv-check"><input type="checkbox" data-ss-all aria-label="Select every session older than a week"></label><span class="muted small">${picking ? `Not touched for more than ${SS_STALE_DAYS} days. Select the ones to delete.` : `${plural(old.length, "session")} here ${old.length === 1 ? "is" : "are"} older than a week: tick them, or the box to select them all, and delete them together.`}</span><span class="grow"></span><button class="btn small danger" data-ss-delsel disabled>${icon("trash")}Delete selected</button></div>`
       : picking ? `<div class="rv-bulk ss-stalebar"><span class="muted small">No session has gone more than ${SS_STALE_DAYS} days without use.</span></div>` : ""}
-    <div class="ss-scrollarea">${picking && !stale.length ? "" : ["Pinned", "Live here", "Today", "This week", "This month", "Earlier", "Side chats"].filter(g => groups[g]).map(g => `<div class="ss-grp">${g}${g === "Side chats" || f === "side" && g !== "Live here" ? ` <button class="btn tiny danger" data-ss-delside>${icon("trash")}Delete these</button>` : ""}</div><div class="box ss-list">${groups[g].map(row).join("")}</div>`).join("") || empty("No sessions yet", "Start one from New session. Sessions from your terminal and the desktop app show up here too.")}</div></section>`;
+    <div class="ss-scrollarea">${picking && !stale.length ? "" : ["Pinned", "Live here", "Today", "This week", "This month", "Earlier", "Side chats"].filter(g => groups[g]).map(g => `<div class="ss-grp">${g}${g === "Side chats" || f === "side" && g !== "Live here" ? ` <button class="btn tiny danger" data-ss-delside>${icon("trash")}Delete these</button>` : ""}</div><div class="box ss-list">${groups[g].map(row).join("")}</div>`).join("") || empty("No sessions yet", "Start one from New session. Sessions from your terminal and the desktop app show up here too.")}${pagerHtml("sessions", state.ssPage, ssPages, picked.length)}</div></section>`;
 }
 
 function ssComposer(o) {

@@ -1145,6 +1145,13 @@ class Live:
         self.mode = mode
         _remember(self.sid, mode=mode)
 
+    def set_model(self, model):
+        """Switch the model for the rest of this session (the next turn on), as /model does in the terminal."""
+        self._write({"type": "control_request", "request_id": "model-" + uuid.uuid4().hex[:8],
+                     "request": {"subtype": "set_model", "model": model}})
+        self.model = model
+        _remember(self.sid, model=model)
+
     def _send_queued(self, content):
         self.error = None
         if self._write({"type": "user", "message": {"role": "user", "content": content}}):
@@ -1385,6 +1392,22 @@ def resume(rid, root, sid):
                           mine.get("title") or meta["title"] or _one_line(meta["first"]) or "Session", resume=True)
     _remember(sid, lfg=True, rid=rid, resumed=C.now_iso())
     return {"id": sid, "live": True}
+
+
+def set_model(sid, model):
+    """The model for a session: switched now when it's running, and used when a saved one is continued."""
+    model = str(model or "").strip()
+    if model not in MODELS and not re.match(r"^claude-[a-z0-9.-]{2,60}(\[1m\])?$", model):
+        raise Invalid("not a model")
+    if not re.match(r"^[0-9a-f-]{36}$", str(sid or "")):
+        raise Invalid("not a session id")
+    with _LOCK:
+        live = _LIVE.get(sid)
+    if live and live.state != "ended":
+        live.set_model(model)
+        return {"saved": True, "live": True}
+    _remember(sid, model=model)
+    return {"saved": True, "live": False}
 
 
 SID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)

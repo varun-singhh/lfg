@@ -57,6 +57,10 @@ fn engine_call<R: Runtime>(app: &AppHandle<R>, path: &str, body: &Value) -> Resu
 }
 
 pub fn open<R: Runtime>(app: &AppHandle<R>, repo: &str, branch: &str, path: &str) -> Result<Value, String> {
+    // An empty repo is the "new tab" button: it opens the welcome page, never a fake project.
+    if repo.trim().is_empty() {
+        return open_welcome(app);
+    }
     let info = engine_call(
         app,
         "/api/save/desktop_open_workspace",
@@ -101,9 +105,10 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, repo: &str, branch: &str, path: &str
     let token_json = serde_json::to_string(&token).unwrap_or_else(|_| "\"\"".into());
     let init = format!(
         "window.__LFG_DESKTOP__ = true; window.__LFG_DESKTOP_TOKEN__ = {token_json}; \
-         window.__LFG_DESKTOP_WORKSPACE__ = {};",
+         window.__LFG_DESKTOP_WORKSPACE__ = {}; {}",
         serde_json::to_string(&json!({"repo": repo, "branch": branch, "label": label, "root": root}))
-            .unwrap_or_else(|_| "{}".into())
+            .unwrap_or_else(|_| "{}".into()),
+        crate::edition::sync_js(crate::edition::stored(app))
     );
     let title = repo_name.clone();
     let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
@@ -130,6 +135,18 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, repo: &str, branch: &str, path: &str
     );
     let _ = app.emit("lfg-workspaces-changed", list_json());
     Ok(json!({"ok": true, "label": label, "existing": false}))
+}
+
+/// The welcome page is the main window, which is always the first tab. Opening "new tab" shows it; it is
+/// also the page a fresh app starts on when no project tab is open.
+pub fn open_welcome<R: Runtime>(app: &AppHandle<R>) -> Result<Value, String> {
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.unminimize();
+        let _ = main.set_focus();
+        let _ = main.eval("window.dispatchEvent(new CustomEvent('lfg-welcome'))");
+    }
+    Ok(json!({"ok": true, "label": "main", "welcome": true}))
 }
 
 #[cfg(target_os = "macos")]
@@ -211,6 +228,11 @@ pub fn close<R: Runtime>(app: &AppHandle<R>, label: &str) -> Result<(), String> 
         let _ = w.close();
     }
     forget_label(app, label);
+    // The welcome page is the main window: closing it with project tabs still open leaves them alone;
+    // closing it with none is a real quit (the app has nothing to show).
+    if label == "main" && list().is_empty() && !crate::QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
+        app.exit(0);
+    }
     Ok(())
 }
 

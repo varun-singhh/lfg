@@ -51,6 +51,22 @@ class DesktopPreferencesTest(unittest.TestCase):
         D.save_preferences({"keep_awake": "forever"})
         self.assertEqual(D.preferences()["keep_awake"], "off")
 
+    def test_edition_defaults_to_luxe_and_only_accepts_editions(self):
+        self.assertEqual(D.preferences()["edition"], "lite")  # stored default; the app opens Luxe when unset
+        D.save_preferences({"edition": "luxe"})
+        self.assertEqual(D.preferences()["edition"], "luxe")
+        D.save_preferences({"edition": "nonsense"})
+        self.assertEqual(D.preferences()["edition"], "luxe")
+        with mock.patch.object(C, "PLUGIN_DIR", os.path.join(os.path.dirname(__file__), "..", "plugin")):
+            self.assertTrue(D.luxe_available())
+
+    def test_status_reports_edition_and_luxe_availability(self):
+        with mock.patch.object(C, "PLUGIN_DIR", os.path.join(os.path.dirname(__file__), "..", "plugin")):
+            st = D.status()
+            self.assertTrue(st["luxe"])
+            self.assertIn(st["edition"], ("lite", "luxe"))
+            self.assertEqual(st["preferences"]["edition"], st["edition"])
+
     def test_discovery_reads_existing_lfg_without_writing(self):
         before = C.read_json(D._prefs_path(), None)
         d = D.discovery()
