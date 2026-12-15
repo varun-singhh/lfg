@@ -1165,11 +1165,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         u = urllib.parse.urlsplit(self.path)
         if u.path in ("/", "/index.html"):
             return self._asset("index.html")
-<<<<<<< HEAD
         if u.path in ("/luxe", "/luxe/"):  # LFG Luxe Edition: the editor-centred workspace
             return self._asset("luxe.html")
-=======
->>>>>>> origin/main
         if u.path == "/quick":  # LFG Desktop's floating Quick Ask box
             return self._asset("quick.html")
         if u.path.startswith("/assets/"):

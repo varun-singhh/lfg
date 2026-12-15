@@ -11,7 +11,6 @@
   const toast = t => (typeof window.toastText === "function" ? window.toastText(t) : console.log(t));
   const api = (view, params = {}) => window.api(view, params);
 
-<<<<<<< HEAD
   const curFile = () => (typeof window.__lfgCurFile === "function" ? window.__lfgCurFile() : null);
   const KINDS = [
     ["file", "This file", "The file open in the Editor"],
@@ -19,23 +18,12 @@
     ["symbols", "Symbols", "Definitions"],
     ["prs", "PRs", "Open pull requests"],
     ["issues", "Issues", "Todos / Linear"],
-=======
-  const KINDS = [
-    ["code", "Code", "Every file"],
-    ["symbols", "Symbols", "Definitions"],
-    ["prs", "PRs", "Open pull requests"],
-    ["issues", "Issues", "Linear / dev-graph"],
->>>>>>> origin/main
     ["sessions", "Sessions", "Claude Code"],
     ["worktrees", "Worktrees", "Every checkout"],
     ["docs", "Docs & knowledge", "Docs, notes, decisions"],
   ];
   const STORE = "lfg.gsearch.kind";
-<<<<<<< HEAD
   let kind = (() => { try { const k = localStorage.getItem(STORE); return KINDS.some(x => x[0] === k) && k !== "file" ? k : "code"; } catch (e) { return "code"; } })();
-=======
-  let kind = (() => { try { const k = localStorage.getItem(STORE); return KINDS.some(x => x[0] === k) ? k : "code"; } catch (e) { return "code"; } })();
->>>>>>> origin/main
 
   let overlay = null, input = null, list = null, segs = null;
   let rows = [];       // flat, in draw order: {item, el} for keyboard
@@ -44,20 +32,13 @@
   function setKind(k) {
     if (!KINDS.some(x => x[0] === k) || kind === k) return;
     kind = k;
-<<<<<<< HEAD
     if (k !== "file") try { localStorage.setItem(STORE, k); } catch (e) { /* private window */ }
-=======
-    try { localStorage.setItem(STORE, k); } catch (e) { /* private window */ }
->>>>>>> origin/main
     $$("[data-gs-kind]", segs).forEach(b => {
       const on = b.dataset.gsKind === k;
       b.classList.toggle("on", on);
       b.setAttribute("aria-selected", on ? "true" : "false");
     });
-<<<<<<< HEAD
     if (input) input.placeholder = k === "file" ? "Find in this file…" : "Search every project…";
-=======
->>>>>>> origin/main
     run(true);
   }
 
@@ -92,11 +73,7 @@
     if (e.key === "Enter") { e.preventDefault(); return choose(active); }
     if (e.key === "Tab") {
       e.preventDefault();
-<<<<<<< HEAD
       const order = KINDS.map(x => x[0]).filter(k => k !== "file" || curFile());
-=======
-      const order = KINDS.map(x => x[0]);
->>>>>>> origin/main
       const i = order.indexOf(kind);
       setKind(order[(i + (e.shiftKey ? order.length - 1 : 1)) % order.length]);
     }
@@ -123,11 +100,7 @@
   }
 
   function itemHtml(it, i, query) {
-<<<<<<< HEAD
     if (kind === "code" || kind === "file") {
-=======
-    if (kind === "code") {
->>>>>>> origin/main
       return `<button class="gs-hit${i === active ? " on" : ""}" role="option" data-i="${i}">
         <span class="gs-ln">${it.line || ""}</span>
         <span class="gs-tx">${mark(it.preview != null ? it.preview : it.sub || "", query)}</span></button>`;
@@ -153,11 +126,7 @@
     let html = "";
     for (const g of groups) {
       html += `<div class="gs-group"><div class="gs-repo">${esc(g.name || g.repo)}<span>${esc(g.repo)}</span></div>`;
-<<<<<<< HEAD
       const byFile = (kind === "code" || kind === "symbols") && !g.oneFile;
-=======
-      const byFile = kind === "code" || kind === "symbols";
->>>>>>> origin/main
       let lastFile = null;
       for (const it of g.items) {
         const i = rows.length;
@@ -185,10 +154,7 @@
     clearTimeout(timer);
     const query = input.value.trim();
     if (query.length < 2) { busy = false; seq++; draw(null); return; }
-<<<<<<< HEAD
     if (kind === "file") { seq++; busy = false; return draw(findInFile(query)); }
-=======
->>>>>>> origin/main
     const go = async () => {
       const mine = ++seq;
       busy = true;
@@ -203,7 +169,6 @@
     if (now) go(); else timer = setTimeout(go, 200);
   }
 
-<<<<<<< HEAD
   function findInFile(query) {
     const f = curFile();
     if (!f) return { groups: [], error: "Open a file in the Editor first" };
@@ -215,8 +180,6 @@
     return { groups: items.length ? [{ repo: "", name: f.path, oneFile: true, items }] : [], truncated: items.length >= 300 };
   }
 
-=======
->>>>>>> origin/main
   function goTo(rid, href) {
     const ws = window.__LFG_DESKTOP_WORKSPACE__;
     if (ws && ws.repo && ws.repo !== rid) {
@@ -241,13 +204,10 @@
     if (!r) return;
     const it = r.item;
     close();
-<<<<<<< HEAD
     if (kind === "file" || (window.__lfgOpenAt && (kind === "code" || kind === "symbols") &&
         (!r.repo || !window.__lfgState || window.__lfgState.repo === r.repo))) {
       return window.__lfgOpenAt(it.path, it.line || 1);
     }
-=======
->>>>>>> origin/main
     if (kind === "code" || kind === "symbols") {
       if (!it.path) return toast("That result has no file");
       try { sessionStorage.setItem("lfg.editor.open", JSON.stringify({ path: it.path, line: it.line || 1 })); } catch (e) { /* private window */ }
@@ -261,7 +221,6 @@
     else if (it.url) window.open(it.url, "_blank", "noopener");
   }
 
-<<<<<<< HEAD
   function open(opts) {
     ensure();
     const fileOk = !!curFile();
@@ -270,10 +229,6 @@
     const want = opts && opts.kind === "file" && fileOk ? "file" : kind === "file" && !fileOk ? (localStorage.getItem(STORE) || "code") : null;
     if (want && want !== kind) setKind(want);
     input.placeholder = kind === "file" ? "Find in this file…" : "Search every project…";
-=======
-  function open() {
-    ensure();
->>>>>>> origin/main
     overlay.hidden = false;
     q = input.value;
     input.focus();
@@ -294,10 +249,7 @@
   document.addEventListener("keydown", e => {
     if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "f") return;
     if (inEditor()) return;  // the Editor has its own ⌘F
-<<<<<<< HEAD
     if (document.documentElement.classList.contains("luxe-embed")) return;  // inside LFG Luxe, Luxe opens the one search
-=======
->>>>>>> origin/main
     const t = e.target;
     if (t && t.closest && t.closest(".xterm")) return;  // the terminal's own find
     if (overlay && !overlay.hidden) {
@@ -310,10 +262,6 @@
     open();
   }, true);
 
-<<<<<<< HEAD
   window.addEventListener("lfg-global-search", () => open());
-=======
-  window.addEventListener("lfg-global-search", open);
->>>>>>> origin/main
   window.__lfgGlobalSearch = { open, close };
 })();
