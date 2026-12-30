@@ -1531,7 +1531,8 @@ class PrReviewTest(unittest.TestCase):
         wt = meta["worktree"]
         deleted = []
         def gh(root_, *a, **k):
-            return subprocess.CompletedProcess(a, 0, json.dumps({"state": "MERGED", "mergedAt": "2026-10-23T18:00:00Z"}), "")
+            out = json.dumps({"state": "MERGED", "mergedAt": "2026-10-23T18:00:00Z"})
+            return subprocess.CompletedProcess(a, 0, out, "")
         # a local change in the review worktree: left alone, and said so
         C.write_text(os.path.join(wt, "local.txt"), "mine\n")
         with mock.patch.object(PR, "_gh", gh), \

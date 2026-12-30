@@ -456,7 +456,8 @@ def save(what, body):
             if what == "workflow_delete":
                 return {"ok": True, "result": W.delete_workflow(str(body.get("id") or ""), wf_rid or "")}
             if what == "workflow_run":
-                return {"ok": True, "run": W.start_run(str(body.get("id") or ""), body.get("params") or {}, wf_rid or "")}
+                run = W.start_run(str(body.get("id") or ""), body.get("params") or {}, wf_rid or "")
+                return {"ok": True, "run": run}
             if what == "workflow_cancel":
                 return {"ok": True, "result": W.cancel_run(str(body.get("run") or body.get("id") or ""))}
             if what == "workflow_resume":
