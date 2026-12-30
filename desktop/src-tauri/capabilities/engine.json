@@ -13,6 +13,7 @@
     "notification:default",
     "allow-restart-app",
     "allow-open-workspace",
+    "allow-switch-edition",
     "allow-close-workspace",
     "allow-list-workspaces",
     "allow-next-workspace-tab",

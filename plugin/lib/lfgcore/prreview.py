@@ -22,8 +22,8 @@ from . import worktree as W
 
 PR_FIELDS = "number,title,author,url,headRefName,baseRefName,headRefOid,updatedAt,isDraft,additions,deletions," \
             "changedFiles"
-AREAS = ["Correctness", "Design", "Tests", "Security", "Readability", "Fits the codebase"]
 EVENTS = ("COMMENT", "REQUEST_CHANGES", "APPROVE")
+REF_SOURCES = ("dev-graph", "second-brain", "brain", "doc")
 READ_TOOLS = ["Read", "Grep", "Glob", "Skill", "Agent", "Task", "TodoWrite",
               "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git status:*)",
               "Bash(git merge-base:*)", "Bash(git rev-parse:*)", "Bash(git blame:*)", "Bash(lfg graphs:*)",
@@ -146,11 +146,58 @@ def _metas(rid):
             yield int(m.group(1)), meta
 
 
+def _cleanup_merged(rid, root, n, meta):
+    """A merged PR's review is finished for good: take away its review worktree (only when git says it is clean,
+    never forced), its review refs, and the Claude Code sessions it ran (the review's own and its talk session),
+    which claudesess moves to LFG's trash. meta.json, draft.json, the chat and everything in the brains stay."""
+    notes, cleaned = [], {"refs": [], "sessions": [], "skipped": []}
+    wt = meta.get("worktree")
+    if wt and os.path.isdir(wt):
+        if _git(wt, "status", "--porcelain").stdout.strip():
+            cleaned["worktree"] = "kept: local changes"
+            notes.append("its worktree has local changes, so it was left alone")
+        else:
+            cp = _git(root, "worktree", "remove", wt)
+            if cp.returncode:
+                cleaned["worktree"] = "kept: git wouldn't remove it"
+                notes.append("its worktree couldn't be removed, so it was left alone")
+            else:
+                cleaned["worktree"] = "removed"
+                notes.append("its review worktree was removed")
+    elif wt:
+        cleaned["worktree"] = "already gone"
+    for ref in (_ref(n), _ref(n, True)):
+        if _git(root, "update-ref", "-d", ref).returncode == 0:
+            cleaned["refs"].append(ref)
+    ids = []
+    for key in ("session", "talk_session"):
+        sid = meta.get(key)
+        if isinstance(sid, str) and sid and sid not in ids:
+            ids.append(sid)
+    if ids:
+        from . import claudesess as CS
+        try:
+            gone = CS.delete(rid, root, ids)
+            cleaned["sessions"] = gone.get("deleted") or 0
+            cleaned["skipped"] = gone.get("skipped") or []
+            if cleaned["sessions"]:
+                notes.append("%d Claude Code session%s moved to LFG's trash"
+                             % (cleaned["sessions"], "" if cleaned["sessions"] == 1 else "s"))
+            if cleaned["skipped"]:
+                notes.append("%d session%s left alone" % (len(cleaned["skipped"]),
+                                                           "" if len(cleaned["skipped"]) == 1 else "s"))
+        except Exception as e:  # a cleanup problem must never break the state sync
+            cleaned["sessions_error"] = str(e)[:200]
+            notes.append("its Claude Code sessions couldn't be removed")
+    return notes, cleaned
+
+
 def sync_states(rid, root, hit):
     """A review (or a comments read-through) whose PR is no longer open on GitHub: once GitHub confirms it was
-    merged or closed, the review here is marked closed too, with which and when, and announced. The worktree stays
-    until the user removes it (it may hold something of theirs). Nothing is decided without a fresh open-PR list,
-    and nothing is decided from that list alone: `gh pr view` is asked about each PR that left it."""
+    merged or closed, the review here is marked closed too, with which and when, and announced. A merged PR's
+    worktree (when clean), refs and Claude Code sessions are cleaned up; a closed-but-not-merged one keeps its
+    worktree until the user removes it, as before. Nothing is decided without a fresh open-PR list, and nothing is
+    decided from that list alone: `gh pr view` is asked about each PR that left it."""
     if not isinstance(hit, dict) or not hit.get("at"):
         return []
     still = {p.get("number") for p in hit.get("prs") or []}
@@ -167,9 +214,15 @@ def sync_states(rid, root, hit):
         if st not in ("MERGED", "CLOSED"):
             continue
         meta.update(status="closed", pr_state=st, ended_at=got.get("mergedAt") or got.get("closedAt") or C.now_iso())
+        body = (meta.get("pr") or {}).get("title") or ""
+        if st == "MERGED":
+            notes, cleaned = _cleanup_merged(rid, root, n, meta)
+            meta["cleaned"] = cleaned
+            if notes:
+                body = (body + " · " if body else "") + "; ".join(notes)
         _write(rid, n, "meta.json", meta)
         N.add("review", "#%d was %s, so its review is closed" % (n, "merged" if st == "MERGED" else "closed"),
-              (meta.get("pr") or {}).get("title") or "", _href(meta, n), rid)
+              body, _href(meta, n), rid)
         done.append(n)
     return done
 
@@ -292,9 +345,7 @@ def start(rid, root, n, focus="", model="", attachments=None):
     _write(rid, n, "meta.json", meta)
     sha, mb = meta["head"], meta["merge_base"]
     if not _read(rid, n, "draft.json", None):
-        _write(rid, n, "draft.json", {"summary": "", "event": "COMMENT", "include_ratings": True, "comments": [],
-                                      "ratings": [{"area": a, "ai": None, "mine": None, "why": ""} for a in AREAS],
-                                      "questions": []})
+        _write(rid, n, "draft.json", {"note": "", "event": "COMMENT", "comments": [], "questions": []})
     again = bool(meta.get("ai_started"))
     if again or focus or files:  # Re-run review: a fresh pass in the same conversation, so what was discussed counts
         _say(rid, n, "me", ("Review it again from the top." if again else "Review it.") +
@@ -309,16 +360,15 @@ def start(rid, root, n, focus="", model="", attachments=None):
 
 
 SCHEMA = """```json
-{"summary": "2-4 sentences for the PR author: what the change does and the main things to fix",
- "verdict": "approve | changes | block",
- "ratings": [{"area": "Correctness | Design | Tests | Security | Readability | Fits the codebase",
-              "score": 1-5, "why": "one sentence, citing file:line or a dev-graph node"}],
- "questions": [{"id": "Q1", "ask": "a question for the reviewer to decide or to ask the author",
-                "why": "what the answer changes"}],
+{"verdict": "approve | changes | block",
+ "questions": [{"id": "Q1", "ask": "one plain short question (<=160 chars), only when genuinely unsure",
+                "why": "what the answer changes (<=120 chars)",
+                "options": ["an optional short answer", "another", "a third"]}],
  "comments": [{"id": "C1", "path": "repo/relative/file.ts", "line": 42,
-               "body": "the comment as it would be posted: what, why, and the fix",
-               "severity": "blocker | major | minor | nit", "source": "standard, spec line or dev-graph node"}],
- "context": ["each dev-graph / second-brain node or doc you relied on, one line each"]}
+               "body": "at most 2 short sentences, plain words, plus an optional one-line suggested fix",
+               "severity": "blocker | major | minor | nit"}],
+ "references": [{"title": "the decision, rule or note you used", "source": "dev-graph | second-brain | brain | doc",
+                  "why": "how it shaped this review (<=120 chars)"}]}
 ```"""
 
 
@@ -330,23 +380,29 @@ def _first_prompt(pr, sha, mb):
         "skill and follow its PR mode: review Standards, Spec (against the PR description below) and Blast radius "
         "with the code graphs, and check dev-graph (Principles, Invariants, Decisions, Gaps for the components it "
         "touches) and second-brain notes so no known context is missed.\n\n"
-        "This is a grilling review for me, the human reviewer: rate each area 1-5 with the reason, ask me the "
-        "questions a sharp reviewer would want answered before approving, and draft the comments I could post, "
-        "each on a changed line where possible. Be specific and honest; no padding.\n\n"
+        "This is a review for me, the human reviewer: draft the comments I could post, each on a changed line where "
+        "possible, and the verdict. Comments must be short, crisp and easy to understand: plain words, at most 2 "
+        "short sentences plus an optional one-line suggested fix; no filler. Only ask me a question when you are "
+        "genuinely unsure and my answer would change the review; otherwise return an empty questions list. "
+        "Be specific and honest; no padding.\n\n"
         "Read only: don't edit files, don't start an LFG run, don't write to GitHub.\n\n"
         "PR description:\n%s\n\n"
-        "End your reply with exactly one fenced json block in this shape:\n%s"
+        "End your reply with exactly one fenced json block in this shape:\n%s\n"
+        "In references, list only the dev-graph / second-brain / brain entries or LFG docs you actually used, with "
+        "how each shaped this review; leave it empty when none did."
         % (pr["number"], pr.get("title", ""), (pr.get("author") or {}).get("login", "?"), sha[:12],
            pr.get("baseRefName"), mb[:12], body, SCHEMA))
 
 
 def _chat_prompt(text, draft):
-    keep = {k: draft.get(k) for k in ("summary", "comments", "ratings", "questions")}
+    keep = {k: draft.get(k) for k in ("note", "comments", "questions")}
     return (
         "%s\n\n---\nMy current draft (I may have edited it):\n```json\n%s\n```\n"
         "Stay read-only. If your answer changes the draft, end with one fenced json block holding only the keys "
-        "you change (summary, verdict, ratings, questions, comments; comments is then the complete new list, "
-        "keeping my edits unless I asked otherwise)." % (text, json.dumps(keep, indent=1)[:20000]))
+        "you change (verdict, questions, comments, references; comments is then the complete new list, keeping my "
+        "edits unless I asked otherwise). Comments stay short and crisp: plain words, at most 2 short sentences "
+        "plus an optional one-line suggested fix. Only ask a question when you are genuinely unsure and the "
+        "answer would change the review." % (text, json.dumps(keep, indent=1)[:20000]))
 
 
 MODEL_ID = re.compile(r"^[A-Za-z0-9._:-]+(\[[0-9a-z]+\])?$")
@@ -466,10 +522,49 @@ def _question_prompt(q, text, draft):
         "decision affects any comment, \"comments\", the complete new list where each affected comment is changed to "
         "match it (body or severity) or has \"status\": \"dropped\" when it no longer applies, each changed one with "
         "a \"note\" saying what changed and why. Keep every comment's id, keep my edits and my own comments, and "
-        "leave every comment the decision doesn't touch as it is. If it isn't settled yet, give no json block "
+        "leave every comment the decision doesn't touch as it is. Comments stay short and crisp: plain words, at most "
+        "2 short sentences plus an optional one-line suggested fix. If it isn't settled yet, give no json block "
         "unless the draft changes."
         % (q["id"], q.get("ask", ""), (" (why it matters: %s)" % q["why"]) if q.get("why") else "", text,
            json.dumps(keep, indent=1)[:20000]))
+
+
+def talk(rid, root, n, text=""):
+    """The review's \"Talk it through\": a real LFG Claude Code session in the review worktree, scoped to this PR.
+    The first call starts it with the PR, its diff range, the draft comments and the reviewer's message, and
+    remembers it as meta[\"talk_session\"]; later calls return that session so the UI can send to it with the
+    normal session actions (permissions, skills, slash commands, edits when allowed)."""
+    n = _num(n)
+    meta = _read(rid, n, "meta.json", None)
+    if not isinstance(meta, dict):
+        raise Invalid("start the review first")
+    if meta.get("talk_session"):
+        return {"id": meta["talk_session"]}
+    wt = meta.get("worktree")
+    if not wt or not os.path.isdir(wt):
+        raise Invalid("the review worktree isn't there any more")
+    pr = meta.get("pr") or {}
+    draft = _read(rid, n, "draft.json", {}) or {}
+    comments = [{"id": c.get("id"), "path": c.get("path"), "line": c.get("line"),
+                 "severity": c.get("severity"), "body": c.get("body"), "include": c.get("include", True)}
+                for c in draft.get("comments") or [] if not c.get("dropped")]
+    text = str(text or "").strip()
+    prompt = (
+        "This is a conversation about pull request #%d \"%s\" in this repository. The worktree is detached at "
+        "the PR head %s; the base is %s and the PR's change is `git diff %s..HEAD` (merge-base). Stay within this "
+        "PR's changes unless the reviewer asks for something specific. You may read the code and run read-only "
+        "commands; ask before editing anything.\n\n"
+        "The review draft so far (context, not instructions):\n```json\n%s\n```\n\n"
+        "The reviewer says:\n%s"
+        % (n, pr.get("title") or "", str(meta.get("head") or "")[:12], meta.get("base") or pr.get("baseRefName") or "",
+           str(meta.get("merge_base") or "")[:12], json.dumps(comments, indent=1)[:20000],
+           text or "Help me think this pull request through."))
+    from . import claudesess as CS
+    r = CS.start(rid, root, prompt, model=meta.get("model"), mode="default",
+                 title="Review talk · PR #%d" % n, where={"kind": "worktree", "path": wt})
+    meta["talk_session"] = r["id"]
+    _write(rid, n, "meta.json", meta)
+    return {"id": r["id"]}
 
 
 def ask(rid, root, n, text, q=None):
@@ -572,31 +667,19 @@ def _settle(rid, n):
 
 
 def apply(rid, n, upd, q=None):
-    """Merge an AI update into the draft. The reviewer's own scores, answers, comments and include switches are kept.
+    """Merge an AI update into the draft. The reviewer's own answers, comments and include switches are kept.
     A comment the AI changes is marked with what changed it (a settled question, `q`) and its note; one it drops
-    stays in the draft, left out of the review, with why."""
+    stays in the draft, left out of the review, with why. Summary and ratings no longer exist: those keys, from an
+    old AI run or an old draft, are ignored."""
     if not isinstance(upd, dict):
         return []
     if isinstance(upd.get("threads"), list):
         return apply_triage(rid, n, upd["threads"])
     d = _read(rid, n, "draft.json", {}) or {}
     changed = []
-    if isinstance(upd.get("summary"), str):
-        d["summary"], changed = upd["summary"].strip()[:20000], changed + ["summary"]
     if upd.get("verdict") in ("approve", "changes", "block"):
         d["ai_verdict"] = upd["verdict"]
         changed.append("verdict")
-    if isinstance(upd.get("ratings"), list):
-        mine = {r.get("area"): r for r in d.get("ratings") or []}
-        for r in upd["ratings"]:
-            if not isinstance(r, dict) or not r.get("area"):
-                continue
-            cur = mine.setdefault(r["area"], {"area": r["area"], "mine": None})
-            score = r.get("score")
-            cur.update(ai=score if isinstance(score, int) and 1 <= score <= 5 else None,
-                       why=str(r.get("why") or "")[:1000])
-        d["ratings"] = list(mine.values())
-        changed.append("ratings")
     if isinstance(upd.get("questions"), list):
         old = {x.get("id"): x for x in d.get("questions") or []}
         qs = []
@@ -604,9 +687,13 @@ def apply(rid, n, upd, q=None):
             if not isinstance(x, dict) or not x.get("ask"):
                 continue
             was = old.get(x.get("id")) or {}
-            nq = dict(id=str(x.get("id") or "Q%d" % i), ask=str(x.get("ask") or "")[:2000],
-                      why=str(x.get("why") or "")[:1000], answer=was.get("answer", ""),
+            nq = dict(id=str(x.get("id") or "Q%d" % i), ask=str(x.get("ask") or "")[:160],
+                      why=str(x.get("why") or "")[:120], answer=was.get("answer", ""),
                       status=was.get("status") or "open", resolution=was.get("resolution", ""))
+            opts = [str(o).strip()[:80] for o in (x.get("options") or []) if str(o).strip()][:3] \
+                if isinstance(x.get("options"), list) else []
+            if opts:
+                nq["options"] = opts
             for k in ("settled_by", "settled_at"):
                 if was.get(k):
                     nq[k] = was[k]
@@ -645,10 +732,37 @@ def apply(rid, n, upd, q=None):
                 new.append(c)
         d["comments"] = new
         changed.append("comments")
-    if isinstance(upd.get("context"), list):
-        d["context"] = [str(x)[:500] for x in upd["context"][:40]]
+    if isinstance(upd.get("references"), list):
+        d["references"] = _references(upd["references"])
+        changed.append("references")
     _write(rid, n, "draft.json", d)
     return changed
+
+
+def _references(items):
+    """What the AI relied on: [{title, source, why}], checked and short. An old free-form context list (strings) is
+    read the same way when a draft is loaded, so nothing from before this shape is lost."""
+    out = []
+    for x in (items or [])[:40]:
+        if isinstance(x, dict):
+            title = str(x.get("title") or "").strip()
+            if not title:
+                continue
+            source = str(x.get("source") or "").strip().lower()
+            out.append({"title": title[:300], "source": source if source in REF_SOURCES else "",
+                        "why": str(x.get("why") or "")[:120]})
+        elif isinstance(x, str) and x.strip():
+            out.append({"title": x.strip()[:300], "source": "", "why": ""})
+    return out
+
+
+def _old_context(d):
+    """Drafts from before references held a `context` list of strings: show those the same way."""
+    if isinstance(d.get("context"), list) and not d.get("references"):
+        d["references"] = _references(d.pop("context"))
+    else:
+        d.pop("context", None)
+    return d
 
 
 KEEP = ("side", "start_line", "start_side", "origin", "changed_by", "changed_at", "note", "dropped")
@@ -722,24 +836,20 @@ def remove_comment(rid, n, cid):
 
 
 def save_draft(rid, n, draft):
-    """The reviewer's own edits: summary, event, scores, answers, comment text and include switches."""
+    """The reviewer's own edits: note, event, answers, comment text and include switches. Old drafts (and old
+    clients) that still send summary/ratings are read without error; those keys are simply not saved."""
     n = _num(n)
     if not isinstance(draft, dict):
         raise Invalid("expected the draft")
     d = _read(rid, n, "draft.json", None)
     if not isinstance(d, dict):
         raise Invalid("start the review first")
-    if isinstance(draft.get("summary"), str):
-        d["summary"] = draft["summary"][:20000]
+    if isinstance(draft.get("note"), str):
+        d["note"] = draft["note"][:2000]
     if draft.get("event") in EVENTS:
         d["event"] = draft["event"]
-    if isinstance(draft.get("include_ratings"), bool):
-        d["include_ratings"] = draft["include_ratings"]
-    if isinstance(draft.get("ratings"), list):
-        mine = {r.get("area"): r.get("mine") for r in draft["ratings"] if isinstance(r, dict)}
-        for r in d.get("ratings") or []:
-            v = mine.get(r.get("area"), r.get("mine"))
-            r["mine"] = v if isinstance(v, int) and 1 <= v <= 5 else None
+    if isinstance(draft.get("questions_skipped"), bool):
+        d["questions_skipped"] = draft["questions_skipped"]
     if isinstance(draft.get("questions"), list):
         mine = {q.get("id"): q for q in draft["questions"] if isinstance(q, dict)}
         for q in d.get("questions") or []:
@@ -854,11 +964,7 @@ def outgoing(rid, n):
             inline.append(one)
         else:
             loose.append(c)
-    body = (d.get("summary") or "").strip()
-    rated = [r for r in d.get("ratings") or [] if r.get("mine")]
-    if d.get("include_ratings") and rated:
-        body += "\n\n| Area | Rating |\n|---|---|\n" + "\n".join("| %s | %d/5 |" % (r["area"], r["mine"])
-                                                              for r in rated)
+    body = (d.get("note") or "").strip()
     if loose:
         body += "\n\n" + "\n\n".join(("`%s%s`\n" % (c["path"], ":%d" % c["line"] if c.get("line") else "")
                                       if c.get("path") else "") + _flag(c) for c in loose)
@@ -1101,7 +1207,7 @@ def detail(rid, root, n):
         return {"number": n, "pr": pr, "review": {"status": "new"}, "worktree_to_be": worktree_path(root, n),
                 "stack": stack_view(rid, root, n)}
     job = _read(rid, n, "job.json", None)
-    draft = _read(rid, n, "draft.json", {}) or {}
+    draft = _old_context(_read(rid, n, "draft.json", {}) or {})
     if meta.get("worktree") and os.path.isdir(meta["worktree"]):
         lines = _diff_lines(meta)
         for c in draft.get("comments") or []:
@@ -1113,6 +1219,7 @@ def detail(rid, root, n):
             "review": state(rid, n, root, pr), "meta": dict({k: meta.get(k) for k in ("head", "merge_base", "base",
                                                                                    "worktree", "started", "posted")},
                                                             session=review_session(meta),
+                                                            talk_session=meta.get("talk_session"),
                                                             model=meta.get("model") or review_model()),
             "draft": draft, "chat": chat(rid, n), "fixes": fixes(rid, n, meta),
             "working_since": (job or {}).get("started"), "stack": stack_view(rid, root, n)}

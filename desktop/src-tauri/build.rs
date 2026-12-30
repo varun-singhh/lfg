@@ -15,6 +15,7 @@ fn main() {
             "quick_hide",
             "quick_resize",
             "quick_open",
+            "switch_edition",
         ])),
     )
     .expect("failed to run tauri-build");

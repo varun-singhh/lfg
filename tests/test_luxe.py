@@ -222,3 +222,17 @@ class LuxeShipPacketTest(unittest.TestCase):
         self.assertNotIn("COMMIT_MSG.md", shown)
         self.assertNotIn("PR_BODY.md", shown)
         self.assertIn("app.py", shown)
+
+
+class SideSessionTest(unittest.TestCase):
+    """LFG's one-job sessions are told apart from your own chats, so Luxe's list shows only chats."""
+
+    def test_side_titles(self):
+        from lfgcore import claudesess as CS
+        for t in ("AI review of PR #12", "Comments read on PR #4", "Diff question on PR #7", "Fix run for PR #3",
+                  "Linear ticket", "Linear lists", "Ask · a.py:L3-9 · why", "Fix · tests fail",
+                  "Write a git commit message for this change: a subj", "Write PR description",
+                  "whats this? About my uncommitted change to `a.py`, line 3"):
+            self.assertTrue(CS.is_side(t), t)
+        for t in ("Fix the login bug", "AI review of PR #x", "Ask about caching", "", None):
+            self.assertFalse(CS.is_side(t), t)

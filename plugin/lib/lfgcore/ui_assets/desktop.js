@@ -143,8 +143,10 @@
   async function setEdition(to) {
     if (to !== "lite" && to !== "luxe") return;
     try {
-      await desktopSave("desktop_preferences", { values: { edition: to } });
       try { localStorage.setItem("lfg.edition", to); localStorage.removeItem("lfg.luxe.offer"); } catch (e) { /* private */ }
+      // The shell switches every window and repo tab, and remembers it so new tabs open in this edition too
+      if (tauri()) { try { await tauri().invoke("switch_edition", { edition: to }); return; } catch (e) { /* older shell */ } }
+      await desktopSave("desktop_preferences", { values: { edition: to } });
       location.href = to === "luxe" ? "/luxe" : "/?lite";
     } catch (e) {
       toast("Couldn't switch edition: " + (e.message || e));

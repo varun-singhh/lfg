@@ -2122,6 +2122,30 @@ body.sg-open { overflow: hidden; }
 .th.rc .th-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .th.rc .th-text { padding: 10px 14px 4px; }
 .th.rc > .muted { padding: 0 14px 10px; }
+
+/* Reviews, simplified: two steps (questions, comments), a short note, references, and a real talk session */
+.rv-steps { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.rv-steps > span:not(.rv-steps-dot) { padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); }
+.rv-steps > span.on { color: var(--blue-tx, var(--blue)); border-color: var(--blue); background: var(--blue-bg); font-weight: 500; }
+.rv-steps-dot { color: var(--faint, var(--muted)); }
+.rv-qback { font-size: 12.5px; }
+.rv-qback a { color: var(--text-2); }
+.rvq-opts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.rvq-skip { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--line); margin-top: 6px; padding-top: 10px; }
+.rv-refs { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.rv-refs li { font-size: 13.5px; display: grid; gap: 2px; }
+.rv-refs .tag { font-size: 10.5px; vertical-align: 1px; }
+.rv-talk { height: auto; min-height: 0; }
+.rv-talk-b { display: grid; gap: 10px; padding: 12px 14px 14px; }
+.rv-talk-b p { margin: 0; }
+.rv-talk-b textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 13.5px; color: var(--text); background: var(--field, var(--page)); border: 0; box-shadow: inset 0 0 0 1px var(--line); border-radius: var(--radius, 8px); padding: 9px 11px; resize: vertical; }
+.rv-talk-b textarea:focus { outline: none; box-shadow: inset 0 0 0 1px var(--blue), 0 0 0 3px var(--focus); }
+.rv-talk-a { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* LFG Luxe's embedded mode: the same steps and cards, sized for its hosted pages */
+html.luxe-embed .rv-steps { gap: 6px; }
+html.luxe-embed .rv-steps > span:not(.rv-steps-dot) { padding: 2px 8px; }
+html.luxe-embed .rv-talk-b { padding: 10px 12px 12px; }
+html.luxe-embed .rv-steps > span.on { color: var(--text); border-color: rgba(255,255,255,.25); background: rgba(255,255,255,.06); }
 .th.rc.off { opacity: .6; }
 .df-mode { margin-left: auto; }
 .df-sev { height: 28px; font-size: 12.5px; }

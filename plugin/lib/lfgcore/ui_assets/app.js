@@ -11,6 +11,8 @@ function apRead() {
   } catch (e) { return Object.assign({}, AP_DEFAULT); }
 }
 const LUXE_EMBED = document.documentElement.classList.contains("luxe-embed");
+// Inside LFG Luxe only Luxe's own terminal frame has a terminal; the other hosted pages never open one
+const LUXE_TERM = document.documentElement.classList.contains("luxe-term");
 const LUXE_FINISHES = [["gold", "#d8b46a"], ["silver", "#c3c7cf"], ["copper", "#f08a4b"], ["graphite", "#8e8e94"], ["green", "#6cc79a"], ["blue", "#7ea7e6"]];
 function apApply(a) {
   a = a || apRead();
@@ -2135,7 +2137,7 @@ function termTheme() {
   const cs = getComputedStyle(document.documentElement), v = k => cs.getPropertyValue(k).trim();
   return { background: v("--surface") || "#0d1424", foreground: v("--text") || "#e6ebf5", cursor: v("--blue") || "#2563eb", cursorAccent: v("--surface"), selectionBackground: v("--blue-bg") || "#1d3b6e" };
 }
-const termH = () => TERM.open ? (TERM.max ? Math.round(innerHeight * .78) : TERM.h) : 0;
+const termH = () => TERM.open ? (LUXE_TERM ? innerHeight : TERM.max ? Math.round(innerHeight * .78) : TERM.h) : 0;
 function termLayout() {
   const dock = $("#term-dock");
   dock.hidden = !TERM.open;
@@ -2247,7 +2249,8 @@ async function termRun(cmd) {
 window.termRun = termRun;
 async function termToggle(force) {
   TERM.open = force == null ? !TERM.open : force;
-  localStorage.setItem("lfg.term.open", TERM.open ? "1" : "");
+  if (LUXE_EMBED && !LUXE_TERM) { TERM.open = false; return; }
+  if (!LUXE_EMBED) localStorage.setItem("lfg.term.open", TERM.open ? "1" : "");  // Luxe keeps its own
   termLayout();
   if (!TERM.open) { const a = document.activeElement; if (a && a.closest("#term-dock")) a.blur(); return; }
   try { await loadXterm(); } catch (e) { alert(e.message); return; }
@@ -2291,6 +2294,7 @@ async function termClose(id) {
   termLayout();
 }
 document.addEventListener("keydown", e => {  // ⌘` or Ctrl+`, from anywhere, the terminal included
+  if (LUXE_EMBED) return;  // in LFG Luxe, Luxe toggles its one terminal
   if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.code === "Backquote" || e.key === "`")) { e.preventDefault(); e.stopPropagation(); termToggle(); }
 }, true);
 document.addEventListener("click", e => {
@@ -2314,7 +2318,8 @@ document.addEventListener("mousedown", e => {  // drag the top edge to resize
   addEventListener("mousemove", move); addEventListener("mouseup", up);
 });
 addEventListener("resize", () => { if (TERM.open) termLayout(); });
-if (localStorage.getItem("lfg.term.open") === "1") setTimeout(() => termToggle(true), 300);
+if (!LUXE_EMBED && localStorage.getItem("lfg.term.open") === "1") setTimeout(() => termToggle(true), 300);
+window.termToggle = termToggle;
 
 /* The setup guide: run `lfg init` in a repo, turn LFG on for it in Settings, hardened mode, and where to find this
    again. The first time, it opens by itself and has to be finished: no close button, Escape and clicks outside do
@@ -3017,29 +3022,37 @@ PAGES.review = async arg => {
     `${exportBtn(() => reviewMd(d))}${rv.new_commits ? `<button class="btn small" data-rv-update${working || !unlocked ? " disabled" : ""}>Pull new commits</button>` : ""}${rv.status === "new" || rv.pr_state ? "" : `<button class="btn small" data-rv-rerun${working || !unlocked ? " disabled" : ""}${working ? ' title="The AI is still working"' : ""}>Re-run review</button><button class="btn small" data-rv-fresh${working || !unlocked ? " disabled" : ""}${working ? ' title="The AI is still working"' : ' title="Clear this review and its fix runs, and start over"'}>Start fresh</button>`}`, "data-rv-refresh");
   if (rv.status === "new") return `${header}${stackCard(d.stack)}${rvStart("Start review", "data-rv-start", unlocked, "An AI reviewer reads it in its own worktree with LFG's code review skill, the code graphs and the brains. You talk it through and post when you're happy.")}`;
   const dis = working || rv.status === "posted" || rv.pr_state || !unlocked ? " disabled" : "";
-  const ratings = dr.ratings || [], comments = dr.comments || [], questions = dr.questions || [];
-  const ai = ratings.map(r => r.ai).filter(Boolean);
-  const score = r => `<div class="rv-score" title="${esc(r.why || "")}"><span class="grow">${esc(r.area)}</span>${r.ai ? `<span class="muted small">AI ${r.ai}</span>` : ""}<span class="pills" data-area="${esc(r.area)}">${[1, 2, 3, 4, 5].map(v => `<button class="pill${r.mine === v ? " on" : ""}" data-v="${v}"${dis}>${v}</button>`).join("")}</span></div>`;
+  const comments = dr.comments || [], questions = dr.questions || [];
   const where = c => `${esc((c.path || "general").split("/").pop())}${c.line ? `:${c.start_line && c.start_line !== c.line ? `${c.start_line}–` : ""}${c.line}${c.side === "LEFT" ? " (old)" : ""}` : ""}`;
   const marks = c => `${c.origin === "you" ? tagHtml("Yours", "on") : ""}${c.dropped ? tagHtml("Dropped", "") : c.changed_by ? `<span class="tag warn" title="${esc(c.note || "")}">Updated${/^Q\d+/.test(c.changed_by) ? ` after ${esc(c.changed_by)}` : " by the AI"}</span>` : ""}`;
   const comment = c => `<div class="rv-c${c.dropped ? " dropped" : ""}" data-c="${esc(c.id)}" data-path="${esc(c.path || "")}" data-line="${c.line || ""}" data-sev="${esc(c.severity || "")}" data-src="${esc(c.source || "")}"><input type="checkbox" aria-label="Include this comment"${c.include !== false ? " checked" : ""}${dis}><div class="grow"><div class="rv-c-m">${marks(c)}<span title="${esc(c.path || "")}">${where(c)}</span> · <select class="rv-sev" aria-label="Severity, posted as the comment's first line"${dis}>${[["", "No label"], ["blocker", "Blocker"], ["major", "Major"], ["minor", "Minor"], ["nit", "Nitpick"]].map(([v, l]) => `<option value="${v}"${sevKey(c.severity) === v ? " selected" : ""}>${l}</option>`).join("")}</select> · ${c.inline ? (c.start_line && c.start_line !== c.line ? "on the lines" : "on the line") : "in the summary"}</div>${c.dropped || c.note ? `<div class="rv-c-note">${c.dropped ? `Left out: ${txt(c.dropped)}` : txt(c.note)}</div>` : ""}<textarea class="inline-edit" rows="1"${dis}>${esc(c.body || "")}</textarea></div><button class="icon-btn" data-rv-drop title="Remove" aria-label="Remove"${dis}>&times;</button></div>`;
   const more = (items, keep, fn, what) => items.slice(0, keep).map(fn).join("") + (items.length > keep ? `<div class="rv-more" hidden>${items.slice(keep).map(fn).join("")}</div><a href="#" class="rv-more-link small" data-more>+${items.length - keep} more ${what}</a>` : "");
   const kept = comments.filter(c => c.include !== false).length;
   const live = comments.filter(c => !c.dropped), dropped = comments.filter(c => c.dropped);
-  const main = `<div class="rv-main">${rvEnded(rv, unlocked)}${stackCard(d.stack)}
+  // Two steps: questions (only when the AI asked some) then comments. Skip is remembered in the draft.
+  const hasQ = questions.length > 0, skipped = !!dr.questions_skipped;
+  state.rvStep = state.rvStep || {};
+  const step = (rv.posted || rv.pr_state) ? 2 : hasQ && !skipped && state.rvStep[n] !== 2 ? 1 : 2;
+  const steps = hasQ ? `<div class="rv-steps" aria-label="Review steps"><span class="${step === 1 ? "on" : ""}">1 Questions</span><span class="rv-steps-dot">·</span><span class="${step === 2 ? "on" : ""}">2 Comments</span></div>` : "";
+  const note = `<div class="rv-card"><div class="rv-card-h">Note<span class="muted small">optional · posted as the review body</span></div><textarea id="rv-note" class="inline-edit" rows="2" maxlength="2000" placeholder="Anything to say with the review (optional)"${dis}>${esc(dr.note || "")}</textarea></div>`;
+  const refs = (dr.references || []).filter(r => r && r.title);
+  const refCard = refs.length ? `<div class="rv-card"><div class="rv-card-h">References<span class="muted small">what the AI used from the brains</span></div><ul class="rv-refs">${refs.map(r => `<li><div><b>${esc(r.title)}</b>${r.source ? ` <span class="tag">${esc(r.source)}</span>` : ""}</div>${r.why ? `<div class="muted small">${esc(r.why)}</div>` : ""}</li>`).join("")}</ul></div>` : "";
+  const qStep = step === 1 ? rvQuestions(questions, d, rv, dis, comments)
+    : `<div class="rv-card"><div class="rv-card-h">Review comments<span class="muted small">${kept} to post${dr.ai_verdict ? ` · AI's call: ${esc(dr.ai_verdict)}` : ""}</span></div>
+      ${hasQ ? `<div class="rv-qback"><a href="#" data-rvq-show>${skipped ? "Questions skipped" : "Questions"} · show</a></div>` : ""}
+      ${live.length ? more(live, 3, comment, "comments") : '<p class="muted small">No comments yet. Add your own from the <a href="#review/' + n + '/diff">Diff</a>.</p>'}
+      ${dropped.length ? `<details class="rv-dropped"><summary class="muted small">${plural(dropped.length, "comment")} left out after questions were settled</summary>${dropped.map(comment).join("")}</details>` : ""}</div>
+      ${note}`;
+  const main = `<div class="rv-main"><input type="hidden" id="rv-qskip" value="${skipped ? "1" : ""}">${rvEnded(rv, unlocked)}${stackCard(d.stack)}${steps}
     ${working ? `<p class="rv-note" data-rv-working><span class="spin"></span>The AI is ${rv.job === "review" ? "reviewing the pull request" : "answering"} · started ${ago(d.working_since)}</p>` : ""}
     ${!working && ((d.chat || []).slice(-1)[0] || {}).error ? `<p class="rv-note bad">The last AI run failed (details on the right).<button class="btn small" data-rv-start${unlocked ? "" : " disabled"}>Try again</button></p>` : ""}
     ${rv.posted ? `<p class="rv-note ok">Posted ${ago(rv.posted.at)} as ${esc((EVENT_SAY[rv.posted.event] || rv.posted.event).toLowerCase())}${rv.posted.url ? ` · <a href="${esc(rv.posted.url)}" target="_blank" rel="noopener noreferrer">see it on GitHub</a>` : ""}${(rv.posted.notes || []).length ? `<br><span class="muted small">${esc(rv.posted.notes.join("; "))}.</span>` : ""}</p>` : ""}
-    <div class="rv-card"><div class="rv-card-h">Summary for the author${dr.ai_verdict ? `<span class="muted small">AI's call: ${esc(dr.ai_verdict)}</span>` : ""}</div><textarea id="rv-summary" class="inline-edit" rows="2" placeholder="What you'll tell the author"${dis}>${esc(dr.summary || "")}</textarea></div>
-    ${ratings.length ? `<div class="rv-card"><div class="rv-card-h">Your scores${ai.length ? `<span class="muted small">AI suggests ${Math.min(...ai)}–${Math.max(...ai)}</span>` : ""}</div>${more(ratings, 2, score, "areas")}</div>` : ""}
-    <div class="rv-card"><div class="rv-card-h">Comments<span class="muted small">${kept} to post · add your own from the <a href="#review/${n}/diff">Diff</a></span></div>${live.length ? more(live, 3, comment, "comments") : '<p class="muted small">No comments yet.</p>'}
-      ${dropped.length ? `<details class="rv-dropped"><summary class="muted small">${plural(dropped.length, "comment")} left out after questions were settled</summary>${dropped.map(comment).join("")}</details>` : ""}</div>
-    ${questions.length ? rvQuestions(questions, d, rv, dis, comments) : ""}
-    ${(dr.context || []).length ? `<details class="rv-card"><summary class="rv-card-h">What the brains added<span class="muted small">${dr.context.length}</span></summary><ul class="small">${dr.context.map(x => `<li>${txt(x)}</li>`).join("")}</ul></details>` : ""}
+    ${qStep}
+    ${refCard}
     ${rv.posted ? `<div class="rv-bar"><span class="grow"></span><button class="btn small" data-rv-close${!unlocked || working ? " disabled" : ""}>Done: remove the worktree</button></div>`
-      : `<div class="rv-bar"><input type="hidden" id="rv-event" value="${esc(dr.event || "COMMENT")}"><span class="seg">${Object.entries(EVENT_SAY).map(([k, v]) => `<button class="pill wide${(dr.event || "COMMENT") === k ? " on" : ""}" data-ev="${k}"${dis}>${v}</button>`).join("")}</span><label class="small muted"><input type="checkbox" id="rv-rates"${dr.include_ratings !== false ? " checked" : ""}${dis}> scores</label><span class="grow"></span><span class="muted small" id="rv-saved"></span><button class="btn primary" data-rv-preview${dis}>Post review</button></div>`}
+      : `<div class="rv-bar"><input type="hidden" id="rv-event" value="${esc(dr.event || "COMMENT")}"><span class="seg">${Object.entries(EVENT_SAY).map(([k, v]) => `<button class="pill wide${(dr.event || "COMMENT") === k ? " on" : ""}" data-ev="${k}"${dis}>${v}</button>`).join("")}</span><span class="grow"></span><span class="muted small" id="rv-saved"></span><button class="btn primary" data-rv-preview${dis}>Post review</button></div>`}
   </div>`;
-  return `${header}<div class="rv">${main}${rvChat(d, working, dis)}</div>`;
+  return `${header}<div class="rv">${main}${rvTalk(d, dis)}</div>`;
 };
 
 const prEnd = st => st === "MERGED" ? `<span class="tg merged">Merged</span>` : tagHtml("Closed", "bad");
@@ -3049,8 +3062,8 @@ function rvEnded(rv, unlocked) {
   return `<div class="rv-note rv-ended">${prEnd(rv.pr_state)}<span class="grow">This pull request was ${rv.pr_state === "MERGED" ? "merged" : "closed"} on GitHub${rv.ended_at ? ` ${ago(rv.ended_at)}` : ""}, so this review is closed. You can still read it${rv.worktree_name ? " and its diff" : ""}.</span>${rv.worktree_name ? `<button class="btn small" data-rv-close${unlocked ? "" : " disabled"}>Remove the worktree</button>` : ""}</div>`;
 }
 const sevKey = v => { const k = String(v || "").toLowerCase(); return k === "nitpick" ? "nit" : k === "critical" ? "blocker" : ["blocker", "major", "minor", "nit"].includes(k) ? k : ""; };
-/* A review, as a document to share: what you'll tell the author, the scores, every comment and where it goes, and each
-   question with how it was settled and its discussion */
+/* A review, as a document to share: the optional note, every comment and where it goes, each question with how
+   it was settled and its discussion, and the references the AI used. */
 const aiText = t => String(t || "").replace(/^\s*\*\*LFG:\*\*[^\n]*\n+/, "");
 function reviewMd(d) {
   const p = d.pr || {}, dr = d.draft || {}, n = d.number, chat = rvThreads(d.chat);
@@ -3058,19 +3071,18 @@ function reviewMd(d) {
   const cmt = c => [`### ${where(c)}${c.severity ? ` · ${sevWord(SEV_SAY[sevKey(c.severity)] || c.severity)}` : ""}${c.origin === "you" ? " · yours" : ""}`,
     c.changed_by && !c.dropped ? `_Updated ${/^Q\d+/.test(c.changed_by) ? `after ${c.changed_by}` : "by the AI"}${c.note ? `: ${c.note}` : ""}_` : "", c.dropped ? `_Left out: ${c.dropped}_` : "", c.body].filter(Boolean).join("\n\n");
   const say = m => `**${m.role === "me" ? "You" : "LFG (AI)"}**${m.ts ? ` · ${new Date(m.ts).toLocaleString()}` : ""}\n\n${demote(m.role === "me" ? m.text : aiText(m.text), 3)}`;
-  const ratings = (dr.ratings || []).filter(r => r.ai || r.mine);
   const comments = dr.comments || [], live = comments.filter(c => !c.dropped && c.include !== false), out = comments.filter(c => c.dropped || c.include === false);
+  const refs = (dr.references || []).filter(r => r && r.title);
   return { title: `Review of #${n}: ${p.title || "pull request"}`, md: [
     [p.url ? `**Pull request:** ${p.url}` : "", p.author ? `**Author:** @${p.author}` : "", p.baseRefName ? `**Branch:** ${p.headRefName} → ${p.baseRefName}` : "",
       dr.ai_verdict ? `**AI's call:** ${dr.ai_verdict}` : "", `**Posts as:** ${EVENT_SAY[dr.event || "COMMENT"]}`, (d.review || {}).posted ? `**Posted:** ${new Date(d.review.posted.at).toLocaleString()}` : ""].filter(Boolean).map(x => `- ${x}`).join("\n"),
-    dr.summary ? `## Summary for the author\n\n${dr.summary}` : "",
-    ratings.length ? `## Scores\n\n| Area | Yours | AI | Why |\n| --- | --- | --- | --- |\n${ratings.map(r => `| ${mdCell(r.area)} | ${r.mine || ""} | ${r.ai || ""} | ${mdCell(r.why)} |`).join("\n")}` : "",
+    dr.note ? `## Note\n\n${dr.note}` : "",
     `## Comments to post (${live.length})\n\n${live.map(cmt).join("\n\n") || "_None._"}`,
     out.length ? `## Left out (${out.length})\n\n${out.map(cmt).join("\n\n")}` : "",
     (dr.questions || []).length ? `## Questions to settle\n\n${dr.questions.map(q => [`### ${q.id} · ${q.status === "settled" ? "Settled" : q.answer ? "Answered" : "Open"}`, q.ask, q.why ? `_Why it matters: ${q.why}_` : "",
       q.answer ? `**Your answer:** ${q.answer}` : "", q.resolution ? `**Resolution:** ${q.resolution}` : "", ...chat.filter(m => m.q === q.id).map(say)].filter(Boolean).join("\n\n")).join("\n\n")}` : "",
     chat.some(m => !m.q) ? `## Discussion\n\n${chat.filter(m => !m.q).map(say).join("\n\n")}` : "",
-    (dr.context || []).length ? `## What the brains added\n\n${dr.context.map(x => `- ${x}`).join("\n")}` : ""].filter(Boolean).join("\n\n") };
+    refs.length ? `## References\n\n${refs.map(r => `- ${r.title}${r.source ? ` (${r.source})` : ""}${r.why ? ` — ${r.why}` : ""}`).join("\n")}` : ""].filter(Boolean).join("\n\n") };
 }
 function triageMd(d) {
   const p = d.pr || {}, all = Object.values((d.triage || {}).threads || {}).sort((a, b) => (b.worth ?? -1) - (a.worth ?? -1));
@@ -3232,8 +3244,9 @@ function rvMsg(m) {
     ${m.role === "me" ? `<div class="th-text">${esc(m.text)}</div>${(m.files || []).length ? `<div class="rv-att-list">${m.files.map(f => `<span class="ss-chip" title="Attached for the AI to read">${icon(f.image ? "review" : "docs")}<span>${esc(f.name)}</span></span>`).join("")}</div>` : ""}` : `<div class="th-text md">${md(String(m.text || "").replace(/^\s*\*\*LFG:\*\*[^\n]*\n+/, ""))}</div>`}${meta ? `<div class="th-meta">${meta}</div>` : ""}</div></div>`;
 }
 const thinking = what => `<div class="th-m">${avAi()}<div class="th-c"><div class="th-who"><b>LFG</b><span class="tag blue">AI</span></div><div class="th-text muted"><span class="spin"></span> ${what}</div></div></div>`;
-/* Questions to settle: each one folds open to its own discussion with the AI. Settling one (your answer, or the
-   AI's once the discussion decides it) brings the comments it decides in line: changed or left out, with why. */
+/* Questions to settle (step 1): each one folds open to its own discussion with the AI. Settling one (your answer, or
+   the AI's once the discussion decides it) brings the comments it decides in line: changed or left out, with why.
+   Skip goes straight to the comments and is remembered on the draft. */
 function rvQuestions(questions, d, rv, dis, comments) {
   const msgs = rvThreads(d.chat), open = (state.rvQOpen || {})[d.number] || new Set();
   const settled = questions.filter(q => q.status === "settled").length;
@@ -3241,17 +3254,29 @@ function rvQuestions(questions, d, rv, dis, comments) {
     const th = msgs.filter(m => m.q === q.id), busy = rv.status === "working" && rv.job_q === q.id;
     const st = q.status === "settled" ? tagHtml("Settled", "ok") : q.answer ? tagHtml("Answered", "on") : tagHtml("Open", "");
     const hit = comments.filter(c => c.changed_by === q.id);
+    const opts = (q.options || []).slice(0, 3);
     return `<details class="rvq${q.status === "settled" ? " settled" : ""}" data-qd="${esc(q.id)}"${open.has(q.id) || busy ? " open" : ""}>
       <summary><span class="rvq-id">${esc(q.id)}</span><span class="grow rvq-ask">${txt(q.ask)}</span>${st}${th.length ? `<span class="rvq-n" title="Messages">${icon("review")}${th.length}</span>` : ""}${busy ? '<span class="spin"></span>' : ""}<span class="df-chev">${icon("chev")}</span></summary>
       <div class="rvq-b">${q.why ? `<p class="rvq-why">${txt(q.why)}</p>` : ""}
         ${q.status === "settled" ? `<div class="rvq-res">${icon("checks")}<div class="grow"><b>Settled${q.settled_by === "you" ? " by you" : " in the discussion"}</b>${q.resolution ? `<div>${txt(q.resolution)}</div>` : ""}${hit.length ? `<div class="muted small">Changed ${hit.map(c => `${esc(c.id)}${c.dropped ? " (left out)" : ""}`).join(", ")}</div>` : ""}</div><button class="btn small" data-rvq-mark="open"${dis}>Reopen</button></div>` : ""}
-        <div class="rv-q" data-q="${esc(q.id)}" data-status="${esc(q.status || "open")}"><label class="rvq-ans"><span>Your answer</span><textarea class="inline-edit" rows="1" placeholder="What you know or decided"${dis}>${esc(q.answer || "")}</textarea></label></div>
+        <div class="rv-q" data-q="${esc(q.id)}" data-status="${esc(q.status || "open")}"><label class="rvq-ans"><span>Your answer</span><textarea class="inline-edit" rows="1" placeholder="What you know or decided"${dis}>${esc(q.answer || "")}</textarea></label>
+          ${opts.length ? `<div class="rvq-opts">${opts.map(o => `<button type="button" class="chip" data-rvq-opt="${esc(o)}"${dis}>${esc(o)}</button>`).join("")}</div>` : ""}</div>
         <div class="th-list">${th.map(rvMsg).join("")}${busy ? thinking("Thinking it through…") : ""}</div>
         <div class="rvq-reply"><textarea rows="2" placeholder="Ask about this question, or push back"${dis}></textarea>
           <div class="rvq-acts">${q.status === "settled" ? "" : `<button class="btn small" data-rvq-settle title="Send your answer: the AI settles the question and updates the comments it decides"${dis}>Settle with my answer</button><button class="btn small" data-rvq-mark="settled" title="Mark it settled yourself; nothing is sent"${dis}>Mark settled</button>`}<span class="grow"></span><button class="btn small primary" data-rvq-ask${dis}>Send</button></div></div>
       </div></details>`;
   };
-  return `<div class="rv-card rvq-card"><div class="rv-card-h">Questions to settle<span class="muted small">${settled} of ${questions.length} settled</span></div>${questions.map(one).join("")}</div>`;
+  return `<div class="rv-card rvq-card"><div class="rv-card-h">Questions to settle<span class="muted small">${settled} of ${questions.length} settled</span></div>${questions.map(one).join("")}
+    <div class="rvq-skip"><button class="btn small" data-rvq-skip${dis}>Skip questions</button><span class="muted small">Go straight to the comments. You can come back.</span></div></div>`;
+}
+/* Talk it through = a real LFG Claude Code session scoped to this PR: permissions, skills, slash commands and
+   edits when allowed, like any session. It opens in Sessions; the first message starts it. */
+function rvTalk(d, dis) {
+  const ts = (d.meta || {}).talk_session;
+  return `<aside class="rv-chat rv-talk"><div class="rv-chat-head"><b>Talk it through</b><span class="muted small">a session about this PR</span></div>
+    <div class="rv-talk-b"><p class="muted small">Opens a Claude Code session in this review's worktree, scoped to the PR. Ask questions, use skills and slash commands, or let it edit when you allow it.</p>
+    <textarea id="rv-talk-text" rows="3" placeholder="Ask about this PR…"${dis}></textarea>
+    <div class="rv-talk-a"><span class="muted small">⌘↵</span><span class="grow"></span>${ts ? `<a class="btn small" href="#sessions/${esc(ts)}">Open the conversation</a>` : ""}<button class="btn small primary" data-rv-talk${dis}>${ts ? "Open" : "Start talking"}</button></div></div></aside>`;
 }
 function rvChat(d, working, dis) {
   const general = rvThreads(d.chat).filter(m => !m.q), jq = (d.review || {}).job_q;
@@ -3353,10 +3378,9 @@ async function triagePage(n, unlocked) {
 function rvDraft(root) {
   const g = s => $(s, root);
   return {
-    summary: g("#rv-summary") ? g("#rv-summary").value : undefined,
+    note: g("#rv-note") ? g("#rv-note").value : undefined,
     event: g("#rv-event") ? g("#rv-event").value : undefined,
-    include_ratings: g("#rv-rates") ? g("#rv-rates").checked : undefined,
-    ratings: $$(".pills", root).map(p => ({ area: p.dataset.area, mine: +(($(".pill.on", p) || {}).dataset || {}).v || null })),
+    questions_skipped: g("#rv-qskip") ? g("#rv-qskip").value === "1" : undefined,
     questions: $$(".rv-q", root).map(q => ({ id: q.dataset.q, answer: $("textarea", q).value, status: q.dataset.status })),
     comments: $$(".rv-c", root).map(c => ({ id: c.dataset.c, path: c.dataset.path, line: c.dataset.line ? +c.dataset.line : null, severity: $(".rv-sev", c) ? $(".rv-sev", c).value : c.dataset.sev, source: c.dataset.src, body: $("textarea", c).value, include: $("input[type=checkbox]", c).checked })),
   };
@@ -3435,7 +3459,7 @@ async function startFresh(n, mine) {
   $("#drawer-body").innerHTML = `<div class="readable fr">
     <p>This clears everything LFG has for this pull request and starts it like the first time:</p>
     <ul class="small">
-      ${f.has_review ? `<li>the AI's analysis, ${mine ? "the comment threads' reads, your Fix / Won't fix decisions and notes" : "the draft review, scores and questions"}, and the chat</li>` : ""}
+      ${f.has_review ? `<li>the AI's analysis, ${mine ? "the comment threads' reads, your Fix / Won't fix decisions and notes" : "the draft review and questions"}, and the chat</li>` : ""}
       ${f.worktree ? `<li>the review worktree <code>${esc(f.worktree.split("/").pop())}</code></li>` : ""}
       ${f.fix_runs.length ? `<li>${plural(f.fix_runs.length, "fix run")} (shown as no longer needed on the Runs page)</li>` : ""}
     </ul>
@@ -3475,7 +3499,7 @@ function wireReview(root) {
   if (msgs) msgs.scrollTop = msgs.scrollHeight;
   $$("[data-rv-start]", root).forEach(b => b.onclick = () => withFocus(b, "Try the review again", "The AI starts the review over in a fresh session.", "Start review", (focus, model, attachments) => act("pr_start", { focus, model, attachments }, b, "Setting up the worktree…")));
   $$("[data-rv-update]", root).forEach(b => b.onclick = () => act("pr_update", {}, b, "Pulling…"));
-  $$("[data-rv-rerun]", root).forEach(b => b.onclick = () => withFocus(b, "Re-run the review", "The AI reviews this pull request again from the top and rewrites the summary, its scores and the comments. Your own scores and answers are kept.", "Re-run review", (focus, model, attachments) => act("pr_start", { focus, model, attachments }, b, "Starting…")));
+  $$("[data-rv-rerun]", root).forEach(b => b.onclick = () => withFocus(b, "Re-run the review", "The AI reviews this pull request again from the top and rewrites the questions and comments. Your own answers and comments are kept.", "Re-run review", (focus, model, attachments) => act("pr_start", { focus, model, attachments }, b, "Starting…")));
   $$("[data-rv-close]", root).forEach(b => b.onclick = () => confirm("Remove this review's worktree? The chat and draft are kept.") && act("pr_close", {}, b));
   const send = $("[data-rv-ask]", root), box = $("#rv-text", root);
   if (send) send.onclick = () => box.value.trim() && act("pr_ask", { text: box.value }, send, "Sending…");
@@ -3485,6 +3509,39 @@ function wireReview(root) {
     if (!box.value.trim()) { box.focus(); box.placeholder = "Say what to fix, e.g. \"do what you suggested for the null check\""; return; }
     if (confirm(`Start a fix run on ${fixBtn.dataset.rvFix}? It edits files there and leaves the changes uncommitted.`)) act("pr_chat_fix", { text: box.value }, fixBtn, "Starting…");
   };
+  // the two steps: Skip remembers questions_skipped; the link in step 2 brings the questions back
+  const showQs = $("[data-rvq-show]", root);
+  if (showQs) showQs.onclick = async e => {
+    e.preventDefault();
+    state.rvStep[n] = 1; clearTimeout(rvTimer);
+    await save("pr_draft", { repo: state.repo, n, draft: Object.assign(rvDraft(root), { questions_skipped: false }) });
+    route({ soft: true });
+  };
+  const skipQs = $("[data-rvq-skip]", root);
+  if (skipQs) skipQs.onclick = async () => {
+    state.rvStep[n] = 2; clearTimeout(rvTimer);
+    const r = await save("pr_draft", { repo: state.repo, n, draft: Object.assign(rvDraft(root), { questions_skipped: true }) });
+    if (!r.ok) return alert(r.why || "Not saved.");
+    route({ soft: true });
+  };
+  $$("[data-rvq-opt]", root).forEach(b => b.onclick = () => {
+    const q = b.closest(".rv-q"), ta = q && $("textarea", q); if (!ta) return;
+    ta.value = b.dataset.rvqOpt; ta.dispatchEvent(new Event("input", { bubbles: true })); ta.focus();
+  });
+  // Talk it through: start (or reuse) the PR's real Claude Code session, then open it
+  const talkBtn = $("[data-rv-talk]", root), talkBox = $("#rv-talk-text", root);
+  const openTalk = async () => {
+    if (!talkBtn || talkBtn.disabled) return;
+    const text = talkBox ? talkBox.value.trim() : "";
+    const hadTalk = !!((state.pr || {}).meta || {}).talk_session;
+    talkBtn.disabled = true;
+    const r = await save("review_talk", { repo: state.repo, n, text });
+    if (!r.ok) { alert(String(r.why || "Couldn't start the conversation.").replace(/`/g, "")); talkBtn.disabled = false; return; }
+    if (hadTalk && text) await save("sess_say", { repo: state.repo, id: r.id, text });
+    location.hash = `#sessions/${r.id}`;
+  };
+  if (talkBtn) talkBtn.onclick = openTalk;
+  if (talkBox) talkBox.onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) openTalk(); };
   state.rvQOpen = state.rvQOpen || {}; const qOpen = state.rvQOpen[n] = state.rvQOpen[n] || new Set();
   $$("[data-qd]", root).forEach(det => {
     const id = det.dataset.qd, ta = $(".rvq-reply textarea", det), ans = $(".rv-q textarea", det);
