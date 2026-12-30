@@ -313,34 +313,74 @@
     return out;
   }
 
-  /* ================================================================== markdown (the agent's replies) */
-  function md(src) {
-    const blocks = [];
-    let s = String(src || "").replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
-      blocks.push(`<pre><code>${highlight(code.replace(/\n$/, ""), EXT[lang] || lang || "text")}</code></pre>`);
-      return `\u0000${blocks.length - 1}\u0000`;
+  /* ================================================================== markdown (the agent's replies).
+     Lite's renderer (app.js): escape first, then blocks, then inline, so user/AI text can never inject HTML. */
+  function inline(s, link) {
+    const codes = [];
+    s = esc(s).replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => {
+      const raw = u.replace(/&amp;/g, "&");
+      if (/^https?:\/\//i.test(raw)) return `<a href="${esc(raw)}" target="_blank" rel="noopener noreferrer">${t}</a>`;
+      const xd = link && /^lfgdoc:([a-z]+)\/(.+\.md)$/i.exec(raw);  // link to another docs source
+      if (xd) return `<a href="#docs/${esc(xd[1])}/${esc(encodeURIComponent(xd[2]))}">${t}</a>`;
+      if (link && /\.md(#.*)?$/i.test(raw) && !/^[a-z]+:/i.test(raw)) return `<a href="#" data-doclink="${esc(raw)}">${t}</a>`;
+      return t;
     });
-    const inline = t => esc(t)
-      .replace(/`([^`]+)`/g, (_, c) => /^[\w./-]+\.[A-Za-z0-9]{1,6}(?::\d+)?$/.test(c) && fileKnown(c.split(":")[0])
-        ? `<a class="file" data-open="${esc(c)}">${esc(c)}</a>` : `<code>${c}</code>`)
-      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
-      .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-    const out = [];
-    let list = null;
-    const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
-    for (const line of s.split("\n")) {
-      const b = /^\u0000(\d+)\u0000$/.exec(line.trim());
-      if (b) { close(); out.push(blocks[+b[1]]); continue; }
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/(^|[\s(])_([^_]+)_(?=[\s).,;:]|$)/g, "$1<em>$2</em>")
+      .replace(/(^|[\s(])\*([^*]+)\*(?=[\s).,;:]|$)/g, "$1<em>$2</em>");
+    return s.replace(/\u0000(\d+)\u0000/g, (_, i) => {
+      const c = codes[+i];  // already escaped with the rest of the text
+      return /^[\w./-]+\.[A-Za-z0-9]{1,6}(?::\d+)?$/.test(c) && fileKnown(c.split(":")[0])
+        ? `<a class="file" data-open="${c}">${c}</a>` : `<code>${c}</code>`;
+    });
+  }
+  function md(text, link) {
+    const L = String(text || "").replace(/\r/g, "").split("\n");
+    let out = "", i = 0;
+    const para = [];
+    const flush = () => { if (para.length) { out += `<p>${inline(para.join(" "), link)}</p>`; para.length = 0; } };
+    while (i < L.length) {
+      const l = L[i];
+      if (/^```/.test(l)) {
+        flush(); const buf = [], lang = (/^```\s*([\w+-]*)/.exec(l)[1] || "").toLowerCase(); i++;
+        while (i < L.length && !/^```/.test(L[i])) buf.push(L[i++]);
+        i++;
+        const src = buf.join("\n");
+        out += lang === "mermaid" ? `<div class="md-diagram" data-mermaid="${esc(src)}"><pre><code>${esc(src)}</code></pre></div>`
+          : `<pre><code>${highlight(src, EXT[lang] || "text")}</code></pre>`;
+        continue;
+      }
+      if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < L.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(L[i + 1])) {
+        flush();
+        const cells = r => r.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, "|"));
+        const hd = cells(l); i += 2; const body = [];
+        while (i < L.length && /^\s*\|/.test(L[i])) body.push(cells(L[i++]));
+        out += `<div class="md-table"><table><thead><tr>${hd.map(h => `<th>${inline(h, link)}</th>`).join("")}</tr></thead><tbody>${body.map(r => `<tr>${r.map(c => `<td>${inline(c, link)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+        continue;
+      }
       let m;
-      if ((m = /^(#{1,4})\s+(.*)$/.exec(line))) { close(); out.push(`<h3>${inline(m[2])}</h3>`); continue; }
-      if ((m = /^\s*[-*•]\s+(.*)$/.exec(line))) { if (list !== "ul") { close(); out.push("<ul>"); list = "ul"; } out.push(`<li>${inline(m[1])}</li>`); continue; }
-      if ((m = /^\s*\d+[.)]\s+(.*)$/.exec(line))) { if (list !== "ol") { close(); out.push("<ol>"); list = "ol"; } out.push(`<li>${inline(m[1])}</li>`); continue; }
-      close();
-      if (line.trim()) out.push(`<p>${inline(line)}</p>`);
+      if ((m = l.match(/^(#{1,4})\s+(.*)$/))) { flush(); out += `<h${m[1].length}>${inline(m[2], link)}</h${m[1].length}>`; i++; continue; }
+      if (/^\s*(---|\*\*\*)\s*$/.test(l)) { flush(); out += "<hr>"; i++; continue; }
+      if (/^>\s?/.test(l)) {
+        flush(); const buf = [];
+        while (i < L.length && /^>\s?/.test(L[i])) buf.push(L[i++].replace(/^>\s?/, ""));
+        out += `<blockquote>${md(buf.join("\n"), link)}</blockquote>`; continue;
+      }
+      if (/^\s*([-*+]|\d+\.)\s+/.test(l)) {
+        flush(); const ordered = /^\s*\d+\./.test(l); const buf = [];
+        while (i < L.length && /^\s*([-*+]|\d+\.)\s+/.test(L[i])) {
+          let item = L[i++].replace(/^\s*([-*+]|\d+\.)\s+/, "");
+          while (i < L.length && /^\s{2,}\S/.test(L[i]) && !/^\s*([-*+]|\d+\.)\s+/.test(L[i])) item += " " + L[i++].trim();
+          buf.push(item);
+        }
+        const li = b => { const t = /^\[( |x|X)\]\s+(.*)$/.exec(b); return t ? `<li class="task${t[1] === " " ? "" : " done"}"><span class="cb" aria-hidden="true"></span><span>${inline(t[2], link)}</span></li>` : `<li>${inline(b, link)}</li>`; };
+        out += `<${ordered ? "ol" : "ul"}>${buf.map(li).join("")}</${ordered ? "ol" : "ul"}>`; continue;
+      }
+      if (!l.trim()) { flush(); i++; continue; }
+      para.push(l.trim()); i++;
     }
-    close();
-    return out.join("").replace(/\u0000(\d+)\u0000/g, (_, i) => blocks[+i]);
+    flush();
+    return out;
   }
   let fileSet = null;
   const fileKnown = p => { if (!fileSet) fileSet = new Set(S.files); return fileSet.has(p); };
@@ -396,7 +436,7 @@
     $$("#rail [data-p]").forEach(b => b.onclick = () => { if (S.panel === b.dataset.p && S.side) { S.side = false; layout(); } else setPanel(b.dataset.p); });
     $$("#rail [data-pg]").forEach(b => b.onclick = () => openPage(b.dataset.pg));
     $("#rail [data-x=term]").onclick = () => toggleTerminal();
-    $("#rail [data-x=lite]").onclick = () => { try { localStorage.setItem("lfg.edition", "lite"); } catch (e) { /* */ } location.href = "/"; };
+    $("#rail [data-x=lite]").onclick = () => switchToLite();
   }
   function drawStatus() {
     const t = S.tabs[S.active];
@@ -618,7 +658,7 @@
     S.sessionsPage = Math.min(S.sessionsPage || 0, pageCount(all.length) - 1);
     const shown = all.slice(S.sessionsPage * PAGE_SIZE, S.sessionsPage * PAGE_SIZE + PAGE_SIZE);
     b.innerHTML = `<div class="lx-ph"><h2>Sessions</h2><button class="btn sm" id="ss-new">${I("plus")}New</button></div>
-      <div class="lx-scroll">${shown.map(s => `<div class="card${s.id === S.sid ? " on" : ""}" data-s="${esc(s.id)}">
+      <div class="lx-scroll">${shown.map((s, i) => `${i && !s.pinned && shown[i - 1].pinned ? `<div class="ss-sep" role="separator"><span>Other sessions</span></div>` : !i && s.pinned ? `<div class="ss-sep top"><span>Pinned</span></div>` : ""}<div class="card${s.id === S.sid ? " on" : ""}${s.pinned ? " pinned" : ""}" data-s="${esc(s.id)}">
         <div class="t"><span class="st ${esc(s.state)}"></span><span class="grow">${esc(s.title || "Untitled")}</span>${sessMeta(s)}<button class="icon-btn sm" data-sm="${esc(s.id)}" title="Session actions">${I("more")}</button></div>
         <div class="m"><span>${esc(stateWord(s.state))}</span><span>${esc(s.branch || "")}</span>${s.files ? `<span>${plural(s.files, "file")}</span>` : ""}${s.cost ? `<span>$${s.cost.toFixed(2)}</span>` : ""}<span>${ago(s.updated)}</span></div></div>`).join("") || `<div class="lx-empty"><b>No sessions yet</b>Ask the agent anything to start one.</div>`}</div>
       ${pager("sessions", S.sessionsPage, all.length)}`;
@@ -665,7 +705,7 @@
         const lin = t.linear && t.linear.key;
         return `<div class="card td" data-td="${esc(t.id)}">
           <div class="t"><span class="st ${t.status === "in_progress" ? "working" : t.status === "done" ? "idle" : "saved"}"></span>${lin ? `<span class="tag">${esc(t.linear.key)}</span>` : ""}<span>${esc(t.text)}</span></div>
-          ${t.notes ? `<div class="n">${esc(t.notes.slice(0, 180))}</div>` : ""}
+          ${t.notes ? `<div class="n">${esc(t.notes.slice(0, 600))}</div>` : ""}
           <div class="m"><span>${esc(TD_SAY[t.status] || t.status)}</span>${lin ? `<span>Linear</span>` : `<span>LFG todo</span>`}<span>${ago(t.status_at || t.created)}</span></div>
           <div class="acts">${t.status !== "done" ? `<button class="btn sm ai" data-start="${esc(t.id)}">${MARK()}Start with agent</button>` : ""}
             <button class="btn sm ghost" data-st="${esc(t.id)}">${t.status === "done" ? "Reopen" : t.status === "todo" ? "In progress" : "Done"}</button>
@@ -690,10 +730,19 @@
         return drawWork(true);
       }
       if (ln) { const t = W.todos.find(x => x.id === ln.dataset.lin); return issueSheet({ title: t.text, desc: t.notes || "", todo: t.id }); }
+      const card = e.target.closest("[data-td]");
+      if (card && !e.target.closest("button, a")) return openTodo(card.dataset.td);
     };
   }
 
   /* ================================================================== the Agent */
+  // Everything about a todo or Linear ticket (notes, status, priority, assignee, labels, comments): Lite's sheet
+  async function openTodo(id) {
+    const w = await openPage("todos");
+    if (!w) return;
+    const ok = await waitFor(() => w.document.querySelector(`.tdr[data-td="${CSS.escape(id)}"]`) && typeof w.tdOpen === "function", 6000);
+    if (ok) w.tdOpen(id);
+  }
   function drawAgent() {
     const b = $("#pbody");
     const s = S.sess;
@@ -707,8 +756,7 @@
         <textarea id="ta" rows="2" placeholder="${s ? "Reply, or ask for the next change…" : "What should we build, fix or check?"}"></textarea>
         <div class="bar">
           <select class="sel" id="mode" title="What the agent may do">${Object.entries(S.modes).map(([k, v]) => `<option value="${k}"${(s ? s.mode : store.get("lfg.luxe.mode", "default")) === k ? " selected" : ""}>${esc(v)}</option>`).join("")}</select>
-          <select class="sel" id="model" title="Model${s ? ": switches from the next turn" : ""}">${(() => { const cur = (s && s.model) || store.get("lfg.luxe.model", ""), list = S.models.length ? S.models : ["opus", "sonnet", "haiku"];
-            return (cur && !list.includes(cur) ? [cur].concat(list) : list).map(m => `<option${cur === m ? " selected" : ""}>${esc(m)}</option>`).join(""); })()}</select>
+          <select class="sel" id="model" title="Model${s ? ": switches from the next turn" : ""}">${modelOptions((s && s.model) || store.get("lfg.luxe.model", ""))}</select>
           <span class="grow"></span>
           <button class="send${busy() ? " stop" : ""}" id="send" title="${busy() ? "Stop" : "Send (↵)"}">${busy() ? I("stop") : I("up")}</button>
         </div>
@@ -737,7 +785,56 @@
     grow(ta);
     drawCtx();
     drawConv();
+    drawModelNote();
   }
+  /* ---- models: the ones Claude Code offers (your account's, every version, the always-latest aliases) */
+  S.modelList = [];
+  S.modelDefault = "";
+  const modelLabel = v => { const m = S.modelList.find(x => x.value === v); return m ? m.label : v; };
+  function modelOptions(cur) {
+    const list = S.modelList.length ? S.modelList : ["opus", "sonnet", "haiku"].map(v => ({ value: v, label: v, family: "Latest of each" }));
+    const fam = {};
+    list.forEach(m => (fam[m.family || "Other"] = fam[m.family || "Other"] || []).push(m));
+    const known = list.some(m => m.value === cur);
+    return `<option value=""${!cur ? " selected" : ""}>Claude Code's default${S.modelDefault ? " (" + esc(modelLabel(S.modelDefault)) + ")" : ""}</option>` +
+      (cur && !known ? `<option value="${esc(cur)}" selected>${esc(cur)} · not listed any more</option>` : "") +
+      Object.entries(fam).map(([f, ms]) => `<optgroup label="${esc(f)}">${ms.map(m => `<option value="${esc(m.value)}"${m.value === cur ? " selected" : ""}${m.access === "no" ? " disabled" : ""}>${esc(m.label)}${m.used ? " ·" : ""}</option>`).join("")}</optgroup>`).join("");
+  }
+  // Tell the person when the session's model isn't offered any more, so they know the next turn changes model
+  function drawModelNote() {
+    const bar = $("#comp");
+    if (!bar) return;
+    let n = $(".mdl-note", bar);
+    const cur = S.sess && S.sess.model;
+    const gone = cur && S.modelList.length && !S.modelList.some(m => m.value === cur || m.value.split("[")[0] === cur);
+    if (!gone) { if (n) n.remove(); return; }
+    if (!n) { n = document.createElement("div"); n.className = "mdl-note"; bar.prepend(n); }
+    n.innerHTML = `${I("info")}<span>This session ran on <b>${esc(cur)}</b>, which Claude Code no longer lists. Pick a model below; the session is read again and continues on it from your next message.</span>`;
+  }
+  async function loadModels(say) {
+    let d;
+    try { d = await api("models"); } catch (e) { return; }
+    const list = (d.models || []).filter(m => m && m.value);
+    const sig = list.map(m => m.value).join(",") + "|" + (d.settings_model || "");
+    const was = store.get("lfg.luxe.models.sig", "");
+    const before = (was.split("|")[0] || "").split(",").filter(Boolean), dflt = was.split("|")[1] || "";
+    S.modelList = list;
+    S.modelDefault = d.settings_model || "";
+    store.set("lfg.luxe.models.sig", sig);
+    if (say !== false && was && was !== sig) {
+      const now = list.map(m => m.value), added = now.filter(v => !before.includes(v)), gone = before.filter(v => !now.includes(v));
+      const bits = [];
+      if (added.length) bits.push(`new: ${added.slice(0, 3).map(v => esc(modelLabel(v))).join(", ")}${added.length > 3 ? ` and ${added.length - 3} more` : ""}`);
+      if (gone.length) bits.push(`no longer offered: ${gone.slice(0, 3).map(esc).join(", ")}`);
+      if (dflt !== S.modelDefault) bits.push(`default is now ${esc(S.modelDefault ? modelLabel(S.modelDefault) : "Claude Code's own")}`);
+      if (bits.length) toast(`${MARK()} Claude Code's models changed (${bits.join("; ")}). The model list is updated; open sessions keep their model until you pick another.`, { ms: 9000 });
+    }
+    const sel = $("#model");
+    if (sel && document.activeElement !== sel) sel.innerHTML = modelOptions((S.sess && S.sess.model) || store.get("lfg.luxe.model", ""));
+    drawModelNote();
+  }
+  window.addEventListener("focus", () => loadModels());
+  setInterval(() => { if (!document.hidden) loadModels(); }, 5 * 60 * 1000);
   const grow = ta => { ta.style.height = "auto"; ta.style.height = Math.min(220, Math.max(40, ta.scrollHeight)) + "px"; };
   function composerSet(text, sendNow) {
     S.draft = text;
@@ -958,12 +1055,12 @@
       }
       if (it.k === "tool") { group.push(it); return; }
       flush(false);
-      if (it.k === "me") out.push(meBubble(it.text));
+      if (it.k === "me") out.push(meBubble(it, i));
       else if (it.k === "ai" && (it.text || "").trim()) out.push(`<div class="msg-ai">${md(it.text)}<button class="icon-btn cp" data-copy="${i}" title="Copy">${I("copy")}</button></div>`);
       else if (it.k === "note") out.push(`<div class="note">${esc(String(it.text || "").slice(0, 80))}</div>`);
     });
     flush(true);
-    if (S.sending) out.push(meBubble(S.sending.text, true));
+    if (S.sending) out.push(meBubble({ text: S.sending.text }, -1, true));
     if (d && d.state === "working" && !(group.length) && (!items.length || items[items.length - 1].k !== "tool")) out.push(`<div class="think">${MARK()}<span class="shimmer">Thinking…</span></div>`);
     else if (S.sending && (!d || d.state !== "working")) out.push(`<div class="think">${MARK()}<span class="shimmer">Starting…</span></div>`);
     (d && d.pending || []).forEach(p => out.push(askCard(p)));
@@ -972,9 +1069,14 @@
     if (stick || S.sending) el.scrollTop = el.scrollHeight;
     el.onclick = e => {
       const o = e.target.closest("[data-open]"), df = e.target.closest("[data-diff]"), cp = e.target.closest("[data-copy]"), dec = e.target.closest("[data-dec]");
+      const rw = e.target.closest("[data-rw]"), ed = e.target.closest("[data-edit-msg]"), fk = e.target.closest("[data-fork]"), cm = e.target.closest("[data-copy-msg]");
       if (o) { const [p, ln] = o.dataset.open.split(":"); openFile(p, { line: +ln || 0 }); }
       else if (df) openDiff(df.dataset.diff);
       else if (cp) { navigator.clipboard.writeText(items[+cp.dataset.copy].text || ""); toast("Copied"); }
+      else if (rw) { if (busy()) return; const b = rw.closest(".msg-me"); if (b) rewindBox(b, rw.dataset.rw); }
+      else if (ed) editMsg(items[+ed.dataset.editMsg]);
+      else if (fk) { if (busy()) return; forkFrom(items[+fk.dataset.fork]); }
+      else if (cm) { navigator.clipboard.writeText(itemText(items[+cm.dataset.copyMsg])); toast("Copied"); }
       else if (dec) decide(dec);
     };
   }
@@ -987,10 +1089,88 @@
     const m = /^(\s*)(\/[\w:.-]+)(\s|$)/.exec(said);
     return m ? cmdTag(m[2]) + esc(said.slice(m[0].length - m[3].length)) : esc(said);
   };
-  function meBubble(text, sending) {
+  function meBubble(it, i, sending) {
+    const text = typeof it === "string" ? it : it.text;
     const [said, ctx] = String(text || "").split(CTX_MARK);
     const file = ctx && /`([^`]+)`/.exec(ctx);
-    return `<div class="msg-me${sending ? " sending" : ""}">${withCmdTags(said)}${file ? `<div class="ctx"><span class="chip">${glyph(file[1])}${esc(base(file[1]))}${/lines (\d+-\d+)/.test(ctx) ? ":" + /lines (\d+-\d+)/.exec(ctx)[1] : ""}</span></div>` : ""}</div>`;
+    const acts = !sending && it && typeof it === "object" ? msgActions(it, i) : "";
+    return `<div class="msg-me${sending ? " sending" : ""}">${withCmdTags(said)}${file ? `<div class="ctx"><span class="chip">${glyph(file[1])}${esc(base(file[1]))}${/lines (\d+-\d+)/.test(ctx) ? ":" + /lines (\d+-\d+)/.exec(ctx)[1] : ""}</span></div>` : ""}${acts}</div>`;
+  }
+  /* Claude Code's actions on your own messages: Rewind to before it (conversation, code, or both),
+     Edit (rewind the conversation, put it back in the composer) and Fork (a new session from before it). */
+  function msgActions(it, i) {
+    const off = busy() ? " disabled" : "";
+    const rw = it.u ? `<button class="msg-a" data-rw="${esc(it.u)}"${off} title="Undo the conversation from here, the code Claude changed since, or both">${I("history")}Rewind</button>` : "";
+    const ed = it.u ? `<button class="msg-a" data-edit-msg="${i}"${off} title="Put this message back in the composer and continue from before it">${I("edit")}Edit</button>` : "";
+    const fk = it.u && it.p ? `<button class="msg-a" data-fork="${i}"${off} title="A new session with the conversation up to here; this one stays as it is">${I("fork")}Fork</button>` : "";
+    return `<div class="msg-acts">${rw}${ed}${fk}<button class="msg-a" data-copy-msg="${i}" title="Copy this message">${I("copy")}Copy</button></div>`;
+  }
+  const itemText = it => (it.text || "").replace(/\[Image #\d+\]\s?/g, "").split(CTX_MARK)[0];
+  async function forkFrom(it) {
+    const t = prompt("Fork from before this message. What should the new session do?", itemText(it));
+    if (!t || !t.trim()) return;
+    try {
+      const r = await act("sess_fork", { id: S.sid, at: it.p, text: t.trim(), attachments: [] });
+      toast(`${I("fork")} Forked`);
+      await loadSessions();
+      if (r.id) openSession(r.id);
+    } catch (e) { fail(e); }
+  }
+  async function editMsg(it) {
+    if (busy()) return;
+    try {
+      const r = await act("sess_rewind", { id: S.sid, message: it.u, what: "chat" });
+      composerSet(r.prefill || itemText(it));
+      await loadSession(true);
+      const ta = $("#ta"); if (ta) ta.focus();
+    } catch (e) { fail(e); }
+  }
+  /* Rewind: like Claude Code's, to before one of your messages: the conversation, the code, or both */
+  function rewindBox(bubble, u) {
+    $$(".msg-rw", bubble).forEach(x => x.remove());
+    const box = document.createElement("div");
+    box.className = "msg-rw";
+    box.innerHTML = `<div class="msg-rw-h"><b>Rewind to before this message</b><span class="msg-rw-prev">Checking which files would change…</span></div>
+      <div class="msg-rw-files" hidden></div>
+      <div class="msg-rw-a"><button class="btn sm primary" data-rw-go="both">Code and conversation</button><button class="btn sm" data-rw-go="chat">Conversation only</button><button class="btn sm" data-rw-go="code">Code only</button><button class="btn sm ghost" data-rw-x>Cancel</button></div>`;
+    bubble.append(box);
+    box.scrollIntoView({ block: "nearest" });
+    $("[data-rw-x]", box).onclick = () => box.remove();
+    const codeBtns = $$('[data-rw-go="both"], [data-rw-go="code"]', box), prev = $(".msg-rw-prev", box);
+    let preview = null;
+    codeBtns.forEach(x => (x.disabled = true));  // until the check comes back
+    act("sess_rewind_preview", { id: S.sid, message: u }).then(p => {
+      if (!box.isConnected) return;
+      preview = p;
+      if (!p.can) {
+        prev.textContent = `The code can't be rewound: ${p.why || "no saved copy of the files from then"}.`;
+        codeBtns.forEach(x => (x.disabled = true)); $('[data-rw-go="chat"]', box).classList.add("primary");
+      } else if (!(p.files || []).length) {
+        prev.textContent = "No file changes since then; only the conversation goes back.";
+        codeBtns.forEach(x => (x.disabled = true)); $('[data-rw-go="chat"]', box).classList.add("primary");
+      } else {
+        prev.textContent = `Puts back ${plural(p.files.length, "file")} (+${p.insertions} −${p.deletions}).`;
+        const fl = $(".msg-rw-files", box); fl.hidden = false; fl.textContent = p.files.join("\n");
+        codeBtns.forEach(x => (x.disabled = false));
+      }
+    }).catch(e => {
+      if (!box.isConnected) return;
+      prev.textContent = String((e && e.message) || e).replace(/`/g, "");
+      codeBtns.forEach(x => (x.disabled = true));
+    });
+    $$("[data-rw-go]", box).forEach(x => x.onclick = async () => {
+      const what = x.dataset.rwGo;
+      if (what !== "chat") {
+        const n = preview && preview.files ? preview.files.length : 0;
+        if (!confirm(`Put ${plural(n, "file")} back to how they were before this message? Changes made since, by Claude or by you, are lost.`)) return;
+      }
+      try {
+        const r = await act("sess_rewind", { id: S.sid, message: u, what });
+        if (r.prefill) composerSet(r.prefill);
+        box.remove();
+        await loadSession(true);
+      } catch (e) { fail(e); }
+    });
   }
   function todoCard(todos) {
     if (!Array.isArray(todos) || !todos.length) return "";
@@ -1148,6 +1328,14 @@
     else if (S.active > i) S.active--;
     persist(); drawMain(); drawCtx(); drawRail();
   }
+  // One review open: a way back to all of them (Waiting on me, Backlog, Closed)
+  function pageBack(pg) {
+    if (pg !== "review") return "";
+    let h = "";
+    try { h = hosts.review.contentWindow.location.hash; } catch (e) { return ""; }
+    const m = /^#review\/(?:yours\/)?(\d+)/.exec(h || "");
+    return m ? `<div class="pg-crumb"><button class="btn sm ghost" id="pg-back">${I("chev")}All reviews</button><span>PR #${m[1]}</span></div>` : "";
+  }
   function drawTabs() {
     return `<div class="tabs" id="tabs" role="tablist">${S.tabs.map((t, i) => `<div class="tab${i === S.active ? " on" : ""}${t.dirty ? " dirty" : ""}${t.preview ? " preview" : ""}" data-t="${i}" role="tab" title="${esc(t.path)}">${t.kind === "diff" ? `<span class="kind">Diff</span>${glyph(t.path)}` : t.kind === "page" ? I((PAGE[t.path] || PAGE.lite)[1]) : glyph(t.path)}<span class="nm">${esc(t.kind === "page" ? pageTitle(t) : base(t.path))}</span><button class="x" data-close="${i}" aria-label="Close">${I("x")}</button></div>`).join("")}</div>`;
   }
@@ -1158,7 +1346,13 @@
     $("#main").classList.toggle("on-page", !!pg);
     markChg();
     Object.entries(hosts).forEach(([k, f]) => f.classList.toggle("on", k === pg));
-    if (pg) { main.innerHTML = drawTabs(); wireTabs(); hideSelTool(); drawStatus(); drawTree(); drawCtx(); drawRail(); return; }
+    if (pg) {
+      main.innerHTML = drawTabs() + pageBack(pg);
+      wireTabs(); hideSelTool(); drawStatus(); drawTree(); drawCtx(); drawRail();
+      const bk = $("#pg-back");
+      if (bk) bk.onclick = () => { try { hosts.review.contentWindow.location.hash = "#review"; } catch (e) { /* */ } };
+      return;
+    }
     if (S.welcome) { drawWelcome(); return; }
     if (!t) { main.innerHTML = (S.tabs.length ? drawTabs() : "") + home(); wireHome(); wireTabs(); drawStatus(); drawTree(); return; }
     if (t.kind === "diff") {
@@ -1726,7 +1920,7 @@
       [I("search"), "Search in files", "⌘⇧F", () => setPanel("search")],
       [I("side"), "Toggle side panel", "⌘B", () => { S.side = !S.side; layout(); }],
       ...["gold", "silver", "copper", "graphite", "green", "blue"].map(a => [`<span class="lx-sw" data-a="${a}" style="width:13px;height:13px;display:inline-block"></span>`, `Finish: ${a[0].toUpperCase() + a.slice(1)}`, "", () => setFinish(a)]),
-      [I("lite"), "Switch to LFG Lite", "", () => { try { localStorage.setItem("lfg.edition", "lite"); } catch (e) { /* */ } location.href = "/"; }],
+      [I("lite"), "Switch to LFG Lite", "", () => switchToLite()],
     ];
     let items = [], at = 0;
     const score = (s, q) => { s = s.toLowerCase(); let i = 0, sc2 = 0, last = -1; for (const c of q) { const j = s.indexOf(c, i); if (j < 0) return -1; sc2 += j === last + 1 ? 3 : 1; last = j; i = j + 1; } return sc2 + (s.includes(q) ? 12 + (s.startsWith(q) ? 6 : 0) : 0) - s.length / 100; };
@@ -1794,7 +1988,8 @@
   }
   async function loadSessions() {
     const d = await api("sessions").catch(() => ({}));
-    S.sessions = d.sessions || [];
+    S.allSessions = d.sessions || [];
+    S.sessions = S.allSessions.filter(x => !x.side);
     S.threads = d.threads || [];
     S.modes = d.modes || S.modes;
     S.models = d.models || S.models;
@@ -1913,6 +2108,7 @@
       const h = w.location.hash;
       if (mine(h)) {
         home = h;
+        if (page === "review" && S.tabs[S.active] && S.tabs[S.active].path === "review") drawMain();  // the ← Reviews button
         if (page === "lite") { const t = S.tabs.find(x => x.kind === "page" && x.path === "lite"); if (t) { t.title = ""; setTimeout(() => { t.title = liteTitle(d); if (S.tabs[S.active] === t) drawMain(); }, 400); } }
         return;
       }
@@ -1932,10 +2128,48 @@
     const h = d.querySelector("#view h1");
     return ((h && h.textContent) || "LFG").trim().slice(0, 28);
   }
-  async function toggleTerminal() {
-    const w = await openPage("editor");
-    if (w && typeof w.termToggle === "function") w.termToggle();
+  // The terminal: Lite's terminal in a frame of its own under the main area. It stays open while you move between
+  // files, diffs and pages (they shrink to make room) until you close it; the shells keep running when hidden.
+  let termFrame = null;
+  async function termWin() {
+    const box = $("#lx-term");
+    if (!box) return null;
+    if (!termFrame) {
+      termFrame = document.createElement("iframe");
+      termFrame.className = "lx-term-f";
+      termFrame.title = "Terminal";
+      termFrame.src = "/?embed=luxe&term=1#terminal";
+      termFrame.addEventListener("load", () => {
+        try {
+          const w = termFrame.contentWindow;
+          syncAccent();
+          w.addEventListener("keydown", e => onKey(e, "term"), true);
+          // closed from inside (its ⌄ button): fold the pane too
+          new w.MutationObserver(() => { if (!w.document.body.classList.contains("term-open") && !box.hidden) setTerm(false, true); })
+            .observe(w.document.body, { attributes: true, attributeFilter: ["class"] });
+        } catch (e) { /* not ready */ }
+      });
+      box.appendChild(termFrame);
+    }
+    await waitFor(() => termFrame.contentWindow && typeof termFrame.contentWindow.termToggle === "function", 8000);
+    return termFrame.contentWindow;
   }
+  function switchToLite() {
+    if (window.__LFG_EDITION__) return window.__LFG_EDITION__.set("lite");
+    try { localStorage.setItem("lfg.edition", "lite"); } catch (e) { /* */ }
+    location.href = "/?lite";
+  }
+  async function setTerm(on, fromInside) {
+    const box = $("#lx-term");
+    if (!box) return;
+    box.hidden = !on;
+    store.set("lfg.luxe.term.open", !!on);
+    $$("#rail [data-x=term]").forEach(b => b.classList.toggle("on", !!on));
+    if (fromInside) return;
+    const w = await termWin();
+    if (w) { await w.termToggle(!!on); if (on) setTimeout(() => { try { termFrame.focus(); } catch (e) { /* */ } }, 50); }
+  }
+  async function toggleTerminal() { const box = $("#lx-term"); await setTerm(!!box && box.hidden); }
   function edWin() { const f = hosts.editor; try { return f && f.contentWindow && f.contentWindow.lfgEditor ? f.contentWindow : null; } catch (e) { return null; } }
   function edDirty() { const f = hosts.editor; try { return !!(f && f.contentDocument.querySelector(".ed-tab.dirty, .ed-tab.is-dirty")); } catch (e) { return false; } }
   const selKey = s => (s ? `${s.path}:${s.from}:${s.to}:${s.text.length}` : "");
@@ -2290,7 +2524,6 @@
     }
     if (host) {  // the hosted page keeps its own keys: ⌘F finds in the Editor, ⌘S saves, ⌘W closes its file, ⌘P is the Editor's
       if (k === "f" && e.shiftKey && host !== "editor") return false;
-      if (k === "`" && host === "editor") return false;  // the Editor's page has the terminal
       if (!["k", "j", "b", "l", "1", "2", "3", "f", "enter", "`"].includes(k)) return false;
     }
     if (k === "f" && !e.shiftKey) {
@@ -2345,12 +2578,12 @@
     if (!(window.__LFG_DESKTOP__ && window.__TAURI__ && window.__TAURI__.core)) return;
     try {
       const tabs = await window.__TAURI__.core.invoke("list_workspaces") || [];
-      const was = S.welcome;
       S.openTabs = tabs;
       const own = (window.__LFG_DESKTOP_WORKSPACE__ || {}).repo || "";
       if (!own) {
-        if (!S.welcome && !tabs.length) { S.welcome = true; drawWelcome(); }
-        else if (was && tabs.length) { S.welcome = false; S.repo = tabs[0].repo; await boot(true); }
+        // The main window is the welcome tab, as in Lite: projects open in tabs of their own, so it never turns
+        // into a second copy of one of them
+        if (!S.welcome) { S.welcome = true; drawWelcome(); }
       }
     } catch (e) { /* older shell */ }
   }
@@ -2361,6 +2594,7 @@
     if (window.__TAURI__) document.documentElement.classList.add("tauri");
     try { localStorage.setItem("lfg.edition", "luxe"); } catch (e) { /* */ }
     if (!again) await loadRepos();
+    if (!again) loadModels(false);
     // Which repos are open in their own tabs? With none, Luxe opens the welcome page, not the first repo.
     S.openTabs = [];
     if (window.__LFG_DESKTOP__ && window.__TAURI__ && window.__TAURI__.core) {
@@ -2371,7 +2605,23 @@
     S.welcome = !!window.__LFG_DESKTOP__ && !own && S.openTabs.length === 0;
     if (!S.welcome && !own && S.openTabs.length && !S.openTabs.some(t => t.repo === S.repo)) S.repo = S.openTabs[0].repo;
     layout();
-    if (!$("#mview")) $("#main").innerHTML = `<div class="mview" id="mview"></div><div class="hosts" id="hosts"></div>`;
+    if (!$("#mview")) $("#main").innerHTML = `<div class="mview" id="mview"></div><div class="hosts" id="hosts"></div><div class="lx-term" id="lx-term" hidden><div class="lx-term-grip" id="lx-term-grip" title="Drag to resize"></div></div>`;
+    (function termGrip() {
+      const g = $("#lx-term-grip"), box = $("#lx-term");
+      if (!g || g.dataset.on) return;
+      g.dataset.on = "1";
+      box.style.setProperty("--lx-term-h", Math.max(140, store.get("lfg.luxe.term.h", 280)) + "px");
+      g.onmousedown = e => {
+        e.preventDefault();
+        document.body.classList.add("lx-dragging", "lx-vdrag");
+        const y0 = e.clientY, h0 = box.getBoundingClientRect().height;
+        let h = h0;
+        const mv = ev => { h = Math.round(Math.max(120, Math.min(window.innerHeight - 200, h0 + y0 - ev.clientY))); box.style.setProperty("--lx-term-h", h + "px"); };
+        const up = () => { document.body.classList.remove("lx-dragging", "lx-vdrag"); store.set("lfg.luxe.term.h", h); document.removeEventListener("mousemove", mv); document.removeEventListener("mouseup", up); };
+        document.addEventListener("mousemove", mv); document.addEventListener("mouseup", up);
+      };
+      if (store.get("lfg.luxe.term.open", false)) setTimeout(() => setTerm(true), 400);
+    })();
     drawTop(); drawRail(); drawStatus();
     if (S.welcome) { drawWelcome(); return; }
     try { localStorage.setItem("lfg.repo", S.repo); } catch (e) { /* */ }

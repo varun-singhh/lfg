@@ -41,6 +41,7 @@ fn main() {
             reveal_engine_log,
             quit_app,
             open_workspace,
+            switch_edition,
             close_workspace,
             show_welcome,
             list_workspaces,
@@ -579,6 +580,14 @@ fn quit_app(app: AppHandle) {
 #[tauri::command]
 fn open_workspace(app: AppHandle, repo: String, branch: String, path: Option<String>) -> Result<Value, String> {
     workspaces::open(&app, &repo, &branch, path.as_deref().unwrap_or(""))
+}
+
+/// Switch every window (main and repo tabs) to an edition and remember it, so new tabs open in it too.
+#[tauri::command]
+fn switch_edition(app: AppHandle, edition: String) -> String {
+    let e = edition::switch(&app, &edition);
+    refresh_edition_menu(&app);
+    e.to_string()
 }
 
 #[tauri::command]

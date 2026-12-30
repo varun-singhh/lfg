@@ -97,7 +97,10 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, repo: &str, branch: &str, path: &str
         let guard = engine.lock().map_err(|_| "engine lock failed".to_string())?;
         (guard.info.clone(), guard.token.clone())
     };
-    let mut url: tauri::Url = info.base_url.parse().map_err(|_| "bad engine URL".to_string())?;
+    // Open the tab straight in the edition in use (Luxe at /luxe, Lite at /?lite), never via a redirect
+    let edition = crate::edition::stored(app);
+    let start = crate::edition::url_for(&info.base_url, edition);
+    let mut url: tauri::Url = start.parse().map_err(|_| "bad engine URL".to_string())?;
     url.query_pairs_mut()
         .append_pair("repo", &repo)
         .append_pair("branch", &branch)
@@ -108,7 +111,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, repo: &str, branch: &str, path: &str
          window.__LFG_DESKTOP_WORKSPACE__ = {}; {}",
         serde_json::to_string(&json!({"repo": repo, "branch": branch, "label": label, "root": root}))
             .unwrap_or_else(|_| "{}".into()),
-        crate::edition::sync_js(crate::edition::stored(app))
+        crate::edition::sync_js(edition)
     );
     let title = repo_name.clone();
     let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))

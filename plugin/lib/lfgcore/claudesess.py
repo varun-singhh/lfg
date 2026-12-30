@@ -143,6 +143,18 @@ def _models_used():
     return [r[0] for r in rows]
 
 
+def settings_model():
+    """The model Claude Code's settings pick by default (~/.claude/settings.json `model`; only that key is read),
+    or "" when it uses its own default."""
+    try:
+        with open(os.path.join(C.HOME, ".claude", "settings.json")) as fh:
+            v = json.load(fh).get("model")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    v = str(v or "").strip()
+    return v if MODEL_ID_OK.match(v or "-") else ""
+
+
 def models():
     """Every Claude model by family and version, for picking one explicitly: your account's extra models from
     Claude Code (~/.claude.json, `additionalModelOptionsCache`; only that key is read), the versioned catalogue,
@@ -893,6 +905,27 @@ LFG_PROMPTS = [  # LFG's own background runs, by how their prompt starts: a read
     (re.compile(r"^Create exactly one new Linear issue"), "Linear ticket"),
     (re.compile(r"^Read only\. Call list_teams"), "Linear lists"),
 ]
+
+
+SIDE_TITLES = ("Ask · ", "Fix · ", "Review talk · ")  # the Editor's side chats and a review's talk session
+
+
+SIDE_PREFIXES = (  # LFG's one-shot writers (commit message, PR text), by how their prompt starts
+    "Write a git commit message for this change", "Write a GitHub pull request for this change",
+    "Write commit message", "Write PR description")
+
+
+def is_side(title):
+    """True for a session LFG started for one job (a PR review, a question on lines, a fix run, a Linear
+    ticket, a side chat in the Editor): opened from where it began, kept out of the list of your own chats."""
+    t = str(title or "")
+    if t.startswith(SIDE_TITLES) or t.startswith(SIDE_PREFIXES) or "About my uncommitted change to `" in t:
+        return True
+    for _rx, fmt in LFG_PROMPTS:
+        head = fmt.split("%s")[0]
+        if t == fmt or ("%s" in fmt and t.startswith(head) and t[len(head):].isdigit()):
+            return True
+    return False
 
 
 def _title(text):

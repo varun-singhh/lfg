@@ -79,3 +79,37 @@ html.luxe-embed .ed-tab.on, html.luxe-embed .ed-tab.active { box-shadow: inset 0
 html.luxe-embed .tg.ok, html.luxe-embed .tag.ok { color: var(--green-tx); }
 /* page tab strips wrap instead of scrolling sideways */
 html.luxe-embed .view .tabs { flex-wrap: wrap; overflow: visible; height: auto; row-gap: 2px; }
+
+/* One terminal in LFG Luxe: hosted pages have none; Luxe's terminal frame is only the terminal */
+html.luxe-embed:not(.luxe-term) .term-dock { display: none !important; }
+html.luxe-embed:not(.luxe-term) body.term-open .view.ed-full > .ed-page { height: 100vh !important; max-height: 100vh; }
+html.luxe-term body { background: var(--surface, #0d0d10); overflow: hidden; }
+html.luxe-term .side, html.luxe-term .topbar, html.luxe-term #view, html.luxe-term .view, html.luxe-term .promo-slot { display: none !important; }
+html.luxe-term .term-dock { position: fixed !important; inset: 0 !important; height: 100vh !important; left: 0 !important; border-top: 0 !important; }
+html.luxe-term #term-grip, html.luxe-term #term-max { display: none !important; }
+
+/* The review's diff looks like Luxe's own diff: graphite, one quiet gutter, soft green/red rows, the finish on what's picked */
+html.luxe-embed .df-file { border: 1px solid var(--line); border-radius: 4px; background: #0d0d10; overflow: hidden; }
+html.luxe-embed .df-file > summary { background: #121215; border-bottom: 1px solid var(--line); padding: 7px 12px; font-size: 12.5px; }
+html.luxe-embed .df-path { font: 600 12.5px var(--mono); color: var(--text); }
+html.luxe-embed .df-t { font: 12.5px/20px var(--mono); }
+html.luxe-embed .df-t col.c-n { width: 46px; }
+html.luxe-embed .df-n { color: rgba(255, 255, 255, .26); font-size: 11.5px; background: transparent !important; padding-right: 10px; }
+html.luxe-embed .df-n + .df-n { border-right: 1px solid var(--line); }
+html.luxe-embed .df-s { color: rgba(255, 255, 255, .26); }
+html.luxe-embed .df-l.add { background: rgba(111, 207, 151, .07); }
+html.luxe-embed .df-l.add .df-c { color: #cfe9d6; }
+html.luxe-embed .df-l.add .df-s { color: #6fcf97; }
+html.luxe-embed .df-l.del { background: rgba(240, 115, 106, .07); }
+html.luxe-embed .df-l.del .df-c { color: #ecc6c2; }
+html.luxe-embed .df-l.del .df-s { color: #f0736a; }
+html.luxe-embed .df-h td { background: rgba(255, 255, 255, .025); color: var(--muted); font-style: italic; }
+html.luxe-embed .df-l.sel, html.luxe-embed .df-l.sel .df-n { background: rgba(var(--m-rgb), .14) !important; }
+html.luxe-embed .df-l.sel .df-n { box-shadow: inset 2px 0 0 var(--m); color: var(--m-hi); }
+html.luxe-embed .df-plus { background: var(--m); color: #0b0b0d; border-radius: 3px; }
+html.luxe-embed .df-row { border-radius: 3px; font-size: 12.5px; }
+html.luxe-embed .df-row.on, html.luxe-embed .df-row[aria-current] { background: rgba(var(--m-rgb), .08); box-shadow: inset 2px 0 0 var(--m); }
+html.luxe-embed .df-trow > td, html.luxe-embed .df-compose > td { background: rgba(255, 255, 255, .015); border-color: var(--line); }
+html.luxe-embed .df-th { border-radius: 5px; background: #121215; border-color: var(--line-2); }
+html.luxe-embed .df-bub { background: rgba(255, 255, 255, .05); color: var(--text); border-radius: 4px; }
+html.luxe-embed .tk-c { color: #6b7280; } html.luxe-embed .tk-s { color: #c9b07a; }

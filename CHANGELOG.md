@@ -2,6 +2,23 @@
 
 All notable changes to LFG. The version lives in `plugin/.claude-plugin/plugin.json`.
 
+## 2.1.0 (2026-12-29)
+### Added
+- **Your messages in Luxe have Rewind, Edit, Fork and Copy**, as in Claude Code and Lite: rewind the conversation, the code or both to before a message; edit a message and send it again; fork a new session from that point.
+- **Claude's replies in Luxe are full Markdown**, the same as Lite: lists, tables, headings, quotes and code.
+- **The model picker lists what Claude Code offers**: your account's models, every version and the always-latest aliases, with Claude Code's default named. When the list or the default changes, Luxe says so; a session whose model is no longer listed says it continues on the one you pick.
+- **One terminal in Luxe**, docked under the main area: it stays open while you move between files, diffs and pages (they make room) until you close it, and you can drag it taller or shorter.
+- **Reviews are simpler.** Step 1 asks the questions to settle, only when Claude is genuinely unsure, with short answers to click; skip it any time. Step 2 is the review comments, short and plain. No author summary and no scores; a References list shows which decisions from the Brain or knowledge it relied on. Talk it through is a real session in the PR's worktree, with everything a session has, kept to that PR.
+- **A merged PR's review cleans up after itself**: its review worktree (only when it has no local changes), its refs and its Claude Code sessions (moved to LFG's trash). The Brain and what was learned stay.
+- In Luxe: **← All reviews** when a review is open; pinned sessions sit apart under their own heading; tags show in your finish; Issues show whole titles and notes, and a click opens everything about it.
+### Changed
+- **The Sessions list holds your own chats.** Sessions LFG starts for one job (PR reviews and their talks, questions on lines, fix runs, commit and PR text, Linear tickets, threads on a change) open from where they began.
+- The review's diff in Luxe looks like Luxe's own diff.
+### Fixed
+- **A new project tab opens in the edition you use** (Luxe or Lite), and switching edition from inside Luxe switches every window, so new tabs follow.
+- The main window stays the welcome tab in Luxe, instead of becoming a second copy of the first project tab.
+- The terminal no longer opens and closes as you switch pages in Luxe, and hosted pages no longer start shells of their own.
+
 ## 2.0.0 (2026-12-15)
 ### Added
 - **LFG Luxe, a new edition.** An editor-centred workspace in graphite with metal finishes (gold, silver, copper, graphite, green, blue) on what the AI does. The agent and Explorer sit beside the Editor, with a flight deck that runs Track, Orchestrate, Test, Review and Ship. LFG opens in Luxe; switch back to Lite any time from the menu-bar item or Settings. LFG Lite shows the news at most three times.

@@ -363,6 +363,9 @@ def api(view, q):
         meta = _sess_meta()
         for s in out.get("sessions") or []:
             s.update(meta.get(str(s.get("id") or ""), {}))
+            # LFG's one-job sessions (a PR review, a question on lines, a fix run, a side chat): Luxe opens them
+            # from where they began and keeps them out of your list of chats
+            s["side"] = bool(s.get("thread")) or CS.is_side(s.get("title"))
         if _arg(q, "all") != "1":  # threads and generated-text sessions open from where they were made,
             # not from the Sessions list
             out["threads"] = [s for s in out.get("sessions") or [] if s.get("thread")]
@@ -378,7 +381,8 @@ def api(view, q):
     if view == "models":  # the models your Claude Code offers, and the one LFG uses for reviews by default
         from . import claudesess as CS
         from . import prreview as PR
-        return {"models": CS.models(), "review_default": PR.review_model(), "check": CS.model_check_state()}
+        return {"models": CS.models(), "review_default": PR.review_model(), "check": CS.model_check_state(),
+                "settings_model": CS.settings_model()}
     if view == "session_where":
         from . import claudesess as CS
         return CS.where(rid, dash.repo_root(rid))
@@ -452,7 +456,8 @@ def save(what, body):
             if what == "workflow_delete":
                 return {"ok": True, "result": W.delete_workflow(str(body.get("id") or ""), wf_rid or "")}
             if what == "workflow_run":
-                return {"ok": True, "run": W.start_run(str(body.get("id") or ""), body.get("params") or {}, wf_rid or "")}
+                run = W.start_run(str(body.get("id") or ""), body.get("params") or {}, wf_rid or "")
+                return {"ok": True, "run": run}
             if what == "workflow_cancel":
                 return {"ok": True, "result": W.cancel_run(str(body.get("run") or body.get("id") or ""))}
             if what == "workflow_resume":
@@ -615,7 +620,7 @@ def save(what, body):
         return S.save_rule(body.get("name"), body.get("text"))
     if what == "rule_reset":
         return S.reset_rule(body.get("name"))
-    if what.startswith("pr_"):
+    if what.startswith("pr_") or what == "review_talk":
         return pr_action(what, body)
     if what == "session_meta":  # pin a session, or give it your own tags (kept by LFG, not in the transcript)
         return _sess_meta_set(body)
@@ -1030,6 +1035,8 @@ def pr_action(what, body):
                             attachments=body.get("attachments"))
         if what == "pr_ask":  # the review's chat, or one question's discussion
             return PR.ask(rid, root, n, body.get("text"), q=body.get("q") or None)
+        if what == "review_talk":  # the review's talk-through: a real session scoped to the PR
+            return PR.talk(rid, root, n, body.get("text") or "")
         if what == "pr_comment_add":  # your own comment on lines picked in the Diff tab, posted with the review
             return PR.add_comment(rid, n, body.get("path"), body.get("start"), body.get("end"), body.get("body"),
                                   body.get("severity") or "")

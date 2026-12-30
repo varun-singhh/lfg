@@ -219,7 +219,8 @@ def draft_session(rid, root, kind="commit"):
     if not diff.strip():
         raise Invalid("there are no changes to describe")
     text = ("%s\n\nReply with only JSON: {\"title\": \"...\", \"body\": \"...\"}.\n\n%s" % (ask, diff))
-    r = CS.start(rid, root, text, None, "default", title=("Write commit message" if kind == "commit" else "Write PR description"))
+    title = "Write commit message" if kind == "commit" else "Write PR description"
+    r = CS.start(rid, root, text, None, "default", title=title)
     UI._sess_meta_set({"id": r["id"], "hidden": True})
     return {"id": r["id"], "kind": kind}
 

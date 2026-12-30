@@ -15,6 +15,7 @@
   }
   if (/[?&]embed=luxe\b/.test(q)) {
     document.documentElement.classList.add("luxe-embed");
+    if (/[?&]term=1\b/.test(q)) document.documentElement.classList.add("luxe-term");  // Luxe's one terminal
     document.write('<link rel="stylesheet" href="/assets/luxe-skin.css">');
     return;
   }

@@ -1349,14 +1349,14 @@ class PrReviewTest(unittest.TestCase):
         self.assertEqual(subprocess.run(["git", "branch", "--show-current"], cwd=root, capture_output=True,
                                         text=True).stdout.strip(), "main")  # the user's checkout didn't move
         self.assertEqual(self.runs, [("review", False)])
-        # the AI's answer arrives: chat + draft
+        # the AI's answer arrives: chat + draft. Summary/ratings are gone: old keys in an answer are ignored.
         res = {"result": "**LFG:** /lfg:review-coach\n\nLooks fine.\n```json\n" + json.dumps({
             "summary": "Adds a fourth line.", "verdict": "changes",
             "ratings": [{"area": "Tests", "score": 2, "why": "no test"}],
-            "questions": [{"id": "Q1", "ask": "Why four?", "why": "scope"}],
+            "questions": [{"id": "Q1", "ask": "Why four?", "why": "scope", "options": ["Adds a line", "Drops one"]}],
             "comments": [{"id": "C1", "path": "a.py", "line": 4, "body": "Name this.", "severity": "minor"},
                          {"id": "C2", "path": "a.py", "line": 99, "body": "Elsewhere.", "severity": "nit"}],
-            "context": ["dev-graph Principle p-1"]}) + "\n```"}
+            "references": [{"title": "No bare excepts", "source": "dev-graph", "why": "shaped C1"}]}) + "\n```"}
         out_file = os.path.join(PR.folder(rid, 1), "job-1.out")
         C.write_text(out_file, json.dumps(res))
         C.write_json(os.path.join(PR.folder(rid, 1), "job.json"), {"pid": 999999999, "kind": "review", "out": out_file})
@@ -1365,9 +1365,13 @@ class PrReviewTest(unittest.TestCase):
         self.assertEqual(d["review"]["worktree_name"], "review-pr-1")
         self.assertEqual(d["chat"][-1]["text"], "**LFG:** /lfg:review-coach\n\nLooks fine.")
         self.assertEqual([(c["id"], c["inline"]) for c in d["draft"]["comments"]], [("C1", True), ("C2", False)])
+        self.assertNotIn("summary", d["draft"])
+        self.assertNotIn("ratings", d["draft"])
+        self.assertEqual(d["draft"]["references"], [{"title": "No bare excepts", "source": "dev-graph",
+                                                     "why": "shaped C1"}])
         # the reviewer's own edits survive and decide what is posted
-        PR.save_draft(rid, 1, {"summary": "Please add a test.", "event": "REQUEST_CHANGES",
-                               "ratings": [{"area": "Tests", "mine": 1}],
+        PR.save_draft(rid, 1, {"summary": "ignored", "ratings": [{"area": "Tests", "mine": 1}],
+                               "note": "Please add a test.", "event": "REQUEST_CHANGES",
                                "comments": [{"id": "C1", "path": "a.py", "line": 4, "body": "Name this.",
                                              "include": True},
                                             {"id": "C2", "path": "a.py", "line": 99, "body": "Elsewhere.",
@@ -1375,10 +1379,9 @@ class PrReviewTest(unittest.TestCase):
         o = PR.outgoing(rid, 1)
         self.assertEqual((o["event"], o["comments"], o["in_body"]),
                          ("REQUEST_CHANGES", [{"path": "a.py", "line": 4, "side": "RIGHT", "body": "Name this."}], 1))
-        self.assertIn("| Tests | 1/5 |", o["body"])
-        self.assertIn("`a.py:99`\nElsewhere.", o["body"])
+        self.assertEqual(o["body"], "Please add a test.\n\n`a.py:99`\nElsewhere.")
         with self.assertRaises(PR.Invalid):  # a secret never goes out, not even in a draft
-            PR.save_draft(rid, 1, {"summary": "key AKIA" + "ABCDEFGHIJKLMNOP"})
+            PR.save_draft(rid, 1, {"note": "key AKIA" + "ABCDEFGHIJKLMNOP"})
         sent = []
         ok = subprocess.CompletedProcess([], 0, json.dumps({"html_url": "https://github.com/o/app/pull/1#r1"}), "")
         with mock.patch.object(PR, "_gh", lambda root, *a, **k: sent.append((a, json.loads(k["input"]))) or ok):
@@ -1503,17 +1506,114 @@ class PrReviewTest(unittest.TestCase):
             self.assertEqual(PR.sync_states(rid, root, {"at": 1, "prs": []}), [])  # gone from the list, but open
             self.assertEqual(len(asked), 1)
             answer["state"] = "MERGED"
-            self.assertEqual(PR.sync_states(rid, root, {"at": 1, "prs": []}), [1])
+            with mock.patch("lfgcore.claudesess.delete", lambda rid_, root_, ids: {"deleted": 0, "skipped": []}):
+                self.assertEqual(PR.sync_states(rid, root, {"at": 1, "prs": []}), [1])
             self.assertEqual(PR.sync_states(rid, root, {"at": 1, "prs": []}), [])  # once
             self.assertEqual(len(asked), 2)
         st = PR.state(rid, 1, root)
         self.assertEqual((st["status"], st["pr_state"], st["ended_at"]), ("closed", "MERGED", "2026-10-23T18:00:00Z"))
-        self.assertTrue(st["worktree_name"])  # the worktree stays until the user removes it
+        self.assertEqual(st["worktree_name"], "")  # merged: its clean worktree was removed
         self.assertEqual([(c["number"], c["state"]) for c in PR.closed_reviews(rid)], [(1, "MERGED")])
         self.assertEqual(N.recent()["events"][0]["title"], "#1 was merged, so its review is closed")
+        meta = PR._read(rid, 1, "meta.json", {})
+        self.assertEqual(meta["cleaned"]["worktree"], "removed")
+        self.assertIn("review worktree was removed", N.recent()["events"][0]["body"])
         PR.close(rid, root, 1)
         self.assertEqual(PR.state(rid, 1, root)["worktree_name"], "")
         self.assertEqual(PR.closed_reviews(rid)[0]["worktree"], None)
+
+    def test_merged_cleanup_removes_only_a_clean_worktree_and_deletes_sessions(self):
+        PR, rid, root = self.PR, self.rid, self.root
+        PR.start(rid, root, 1)
+        meta = PR._read(rid, 1, "meta.json", {})
+        meta["talk_session"] = "11111111-2222-3333-4444-555555555555"
+        PR._write(rid, 1, "meta.json", meta)
+        wt = meta["worktree"]
+        deleted = []
+        def gh(root_, *a, **k):
+            out = json.dumps({"state": "MERGED", "mergedAt": "2026-10-23T18:00:00Z"})
+            return subprocess.CompletedProcess(a, 0, out, "")
+        # a local change in the review worktree: left alone, and said so
+        C.write_text(os.path.join(wt, "local.txt"), "mine\n")
+        with mock.patch.object(PR, "_gh", gh), \
+                mock.patch("lfgcore.claudesess.delete", lambda r, rt, ids: deleted.append(ids) or {"deleted": len(ids),
+                                                                                                "skipped": []}):
+            self.assertEqual(PR.sync_states(rid, root, {"at": 1, "prs": []}), [1])
+        self.assertTrue(os.path.isdir(wt))
+        self.assertEqual(deleted, [[meta["session"], "11111111-2222-3333-4444-555555555555"]])
+        meta = PR._read(rid, 1, "meta.json", {})
+        self.assertEqual(meta["cleaned"]["worktree"], "kept: local changes")
+        self.assertIn("local changes", meta["cleaned"]["worktree"])
+        self.assertTrue(meta["cleaned"]["refs"])
+        from lfgcore import notify as N
+        self.assertIn("local changes", N.recent()["events"][0]["body"])
+        # clean it and start again: the worktree goes, meta/draft/chat stay
+        os.remove(os.path.join(wt, "local.txt"))
+        meta.pop("pr_state"), meta.pop("cleaned")
+        meta["status"] = "ready"
+        PR._write(rid, 1, "meta.json", meta)
+        with mock.patch.object(PR, "_gh", gh), \
+                mock.patch("lfgcore.claudesess.delete", lambda r, rt, ids: {"deleted": 0, "skipped": []}):
+            self.assertEqual(PR.sync_states(rid, root, {"at": 1, "prs": []}), [1])
+        self.assertFalse(os.path.exists(wt))
+        self.assertEqual(PR._read(rid, 1, "meta.json", {})["cleaned"]["worktree"], "removed")
+        self.assertTrue(os.path.exists(os.path.join(PR.folder(rid, 1), "meta.json")))
+        self.assertTrue(os.path.exists(os.path.join(PR.folder(rid, 1), "draft.json")))
+
+    def test_old_context_becomes_references_and_new_ones_are_kept(self):
+        PR, rid = self.PR, self.rid
+        PR.start(rid, self.root, 1)
+        # an old draft's free-form context list is read as references
+        d = PR._read(rid, 1, "draft.json", {})
+        d["context"] = ["dev-graph Principle p-1", "second-brain note: retries"]
+        PR._write(rid, 1, "draft.json", d)
+        got = PR.detail(rid, self.root, 1)["draft"]
+        self.assertEqual(got["references"], [{"title": "dev-graph Principle p-1", "source": "", "why": ""},
+                                             {"title": "second-brain note: retries", "source": "", "why": ""}])
+        self.assertNotIn("context", got)
+        # new references: checked, short, source only when known; old keys ignored
+        PR.apply(rid, 1, {"summary": "gone", "ratings": [{"area": "Tests", "score": 1}], "references": [
+            {"title": "Retry budget", "source": "second-brain", "why": "why the retry was kept"},
+            {"title": "Unknown source", "source": "somewhere", "why": "x" * 200},
+            "a string",
+            {"title": ""}, 7]})
+        refs = PR._read(rid, 1, "draft.json", {})["references"]
+        self.assertEqual(refs[0], {"title": "Retry budget", "source": "second-brain", "why": "why the retry was kept"})
+        self.assertEqual(refs[1], {"title": "Unknown source", "source": "", "why": "x" * 120})
+        self.assertEqual(refs[2], {"title": "a string", "source": "", "why": ""})
+        self.assertEqual(len(refs), 3)
+        # a question's option list is kept, short, at most three
+        PR.apply(rid, 1, {"questions": [{"id": "Q1", "ask": "Which one?", "why": "changes C1",
+                                         "options": ["A", "B", "C", "D"]}]})
+        q = PR._read(rid, 1, "draft.json", {})["questions"][0]
+        self.assertEqual(q["options"], ["A", "B", "C"])
+        self.assertEqual((q["ask"], q["why"]), ("Which one?", "changes C1"))
+        self.assertTrue(PR.save_draft(rid, 1, {"questions_skipped": True})["saved"])
+        self.assertTrue(PR._read(rid, 1, "draft.json", {})["questions_skipped"])
+
+    def test_talk_starts_one_session_for_the_pr_and_reuses_it(self):
+        from lfgcore import claudesess as CS
+        PR, rid, root = self.PR, self.rid, self.root
+        PR.start(rid, root, 1)
+        started = []
+        def fake_start(rid_, root_, text, model=None, mode="default", title="", where=None, attachments=None):
+            started.append({"text": text, "model": model, "mode": mode, "title": title, "where": where})
+            return {"id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
+        with mock.patch.object(CS, "start", fake_start):
+            self.assertEqual(PR.talk(rid, root, 1, "Is the null check right?"),
+                             {"id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"})
+            self.assertEqual(PR.talk(rid, root, 1, "and the retry?"),
+                             {"id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"})
+        self.assertEqual(len(started), 1)  # one session, reused for every message
+        one = started[0]
+        self.assertEqual(one["title"], "Review talk · PR #1")
+        self.assertEqual(one["where"], {"kind": "worktree", "path": PR._read(rid, 1, "meta.json", {})["worktree"]})
+        self.assertIn("pull request #1", one["text"])
+        self.assertIn("git diff", one["text"])
+        self.assertIn("Is the null check right?", one["text"])
+        self.assertEqual(PR._read(rid, 1, "meta.json", {})["talk_session"],
+                         "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+        self.assertTrue(CS.is_side("Review talk · PR #1"))
 
     def test_own_comments_from_the_diff_and_questions_that_settle_comments(self):
         PR, rid, root = self.PR, self.rid, self.root
@@ -1673,15 +1773,17 @@ class PrReviewTest(unittest.TestCase):
     def test_chat_keeps_the_reviewers_scores_and_switches(self):
         PR, rid = self.PR, self.rid
         PR.start(rid, self.root, 1)
+        # old drafts/answers still carry ratings: they load, but never change the draft
         PR.save_draft(rid, 1, {"ratings": [{"area": "Tests", "mine": 4}]})
-        PR.apply(rid, 1, {"comments": [{"id": "C9", "body": "General point."}],
+        PR.apply(rid, 1, {"summary": "old", "comments": [{"id": "C9", "body": "General point."}],
                           "ratings": [{"area": "Tests", "score": 2, "why": "thin"}]})
         PR.save_draft(rid, 1, {"comments": [{"id": "C9", "body": "General point.", "include": False}]})
         PR.apply(rid, 1, {"comments": [{"id": "C9", "body": "General point, reworded."}]})
         d = PR._read(rid, 1, "draft.json", {})
-        tests = [r for r in d["ratings"] if r["area"] == "Tests"][0]
-        self.assertEqual((tests["mine"], tests["ai"]), (4, 2))
-        self.assertEqual((d["comments"][0]["body"], d["comments"][0]["include"]), ("General point, reworded.", False))
+        self.assertNotIn("ratings", d)
+        self.assertNotIn("summary", d)
+        self.assertEqual((d["comments"][0]["body"], d["comments"][0]["include"]),
+                         ("General point, reworded.", False))
         with self.assertRaises(PR.Invalid):
             PR.ask(rid, self.root, 1, "  ")
 
