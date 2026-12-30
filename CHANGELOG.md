@@ -2,6 +2,14 @@
 
 All notable changes to LFG. The version lives in `plugin/.claude-plugin/plugin.json`.
 
+## 2.1.1 (2026-12-30)
+### Fixed
+- **A repo tab in Luxe shows that repo everywhere.** Code, Reviews, Brain, Settings and the terminal showed the first repo opened in the main window; every page Luxe hosts now carries its tab's repo, and a repo tab no longer changes the repo the main window opens with.
+- Back and forward stay within the repo you're in.
+- Luxe's Issues panel lists the repo's own todos, not every project's.
+- Switching repo from global search opens that repo's tab, like the repo picker.
+- The Sessions list no longer fails to draw while Luxe starts.
+
 ## 2.1.0 (2026-12-29)
 ### Added
 - **Your messages in Luxe have Rewind, Edit, Fork and Copy**, as in Claude Code and Lite: rewind the conversation, the code or both to before a message; edit a message and send it again; fork a new session from that point.

@@ -80,7 +80,10 @@ const plural = (k, w) => `${n(k)} ${w}${k === 1 ? "" : "s"}`;
 const words = s => String(s || "").replace(/[-_]+/g, " ").replace(/\.md$/, "");
 /* A repo tab (LFG Desktop) is one repo for its whole life; only the main window remembers "the last repo", in
    storage every window shares, so a tab can never make another window switch repos. */
-const TAB_REPO = (window.__LFG_DESKTOP_WORKSPACE__ || {}).repo || "";
+// The repo this page is pinned to: a desktop repo tab's, or, inside LFG Luxe, the repo Luxe shows (in the frame's
+// URL). A pinned page never reads or writes the shared "lfg.repo", so other windows can't change what it shows.
+const TAB_REPO = (window.__LFG_DESKTOP_WORKSPACE__ || {}).repo ||
+  (LUXE_EMBED ? new URLSearchParams(location.search).get("repo") || "" : "");
 /* LFG Desktop: each native tab is titled by its repo, so the tab bar always says which repo is in it. */
 function nativeTabTitle() {
   const w = window.__TAURI__ && window.__TAURI__.window;

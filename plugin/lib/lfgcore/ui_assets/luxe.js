@@ -111,8 +111,13 @@
   /* ================================================================== state */
   const qs = new URLSearchParams(location.search);
   const NAV_MAX = 60;
+  // A repo tab (desktop) is pinned to its repo by ?repo=; it never writes the shared "last repo" the main window uses.
+  const PINNED = !!(qs.get("repo") || (window.__LFG_DESKTOP_WORKSPACE__ || {}).repo);
+  const START_REPO = qs.get("repo") || (window.__LFG_DESKTOP_WORKSPACE__ || {}).repo || store.get("lfg.luxe.repo", "") ||
+    (() => { try { return localStorage.getItem("lfg.repo") || ""; } catch (e) { return ""; } })();
+  const loadNav = rid => { const n = store.get("lfg.luxe.nav." + rid, null); return n && Array.isArray(n.items) && n.items.length ? { items: n.items.slice(-NAV_MAX), at: Math.min(n.at || 0, n.items.length - 1) } : { items: [], at: -1 }; };
   const S = {
-    repo: qs.get("repo") || store.get("lfg.luxe.repo", "") || (() => { try { return localStorage.getItem("lfg.repo") || ""; } catch (e) { return ""; } })(),
+    repo: START_REPO,
     repos: [], openTabs: [], welcome: false,
     files: [],            // every file in the repo (editor_tree)
     gst: {},              // git status: {path: M|A|U|D}
@@ -131,13 +136,13 @@
     sessionsPage: 0,
     commands: null,
     limits: null,
-    nav: (() => { const n = store.get("lfg.luxe.nav", null); return n && Array.isArray(n.items) && n.items.length ? { items: n.items.slice(-NAV_MAX), at: Math.min(n.at || 0, n.items.length - 1) } : { items: [], at: -1 }; })(),
+    nav: loadNav(START_REPO),  // back/forward stay within this repo
     navRestoring: false,
   };
   const PAGE_SIZE = 40;  // every long list renders a page at a time; the browser keeps the rest out of the DOM
   const persist = () => {
     store.set("lfg.luxe.panel", S.panel); store.set("lfg.luxe.side", S.side);
-    store.set("lfg.luxe.open", [...S.open].slice(0, 300)); store.set("lfg.luxe.repo", S.repo);
+    store.set("lfg.luxe.open", [...S.open].slice(0, 300)); if (!PINNED) store.set("lfg.luxe.repo", S.repo);
     store.set("lfg.luxe.pages." + S.repo, S.tabs.filter(t => t.kind === "page").map(t => t.path).slice(0, 6));
     store.set("lfg.luxe.sid." + S.repo, S.sid || "");
   };
@@ -504,6 +509,7 @@
   }
   function drawExplorer() {
     const b = $("#pbody");
+    if (!b) return;
     b.innerHTML = `<div class="lx-ph"><h2>${esc(repoName())}</h2><button class="icon-btn" id="ex-col" title="Collapse folders">${I("list")}</button><button class="icon-btn" id="ex-ref" title="Refresh">${I("history")}</button></div>
       <div style="padding:0 12px 8px"><input class="lx-field" id="ex-q" placeholder="Filter files…" value="${esc(S.exq || "")}"></div>
       <div class="lx-scroll"><div class="tree" id="tree"></div></div>`;
@@ -621,6 +627,7 @@
   /* ------------------------------------------------------------------ Search */
   function drawSearch() {
     const b = $("#pbody");
+    if (!b) return;
     b.innerHTML = `<div class="lx-ph"><h2>Search ${esc(repoName())}</h2></div>
       <div style="padding:0 12px 8px"><input class="lx-field" id="sr-q" placeholder="Text in any file…" value="${esc(S.search.q)}" autocomplete="off"></div>
       <div class="lx-scroll" id="sr-res"></div>`;
@@ -654,6 +661,7 @@
   /* ------------------------------------------------------------------ Sessions */
   function drawSessions() {
     const b = $("#pbody");
+    if (!b) return;  // the side panel isn't drawn yet (boot) or is folded away
     const all = [...S.sessions].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
     S.sessionsPage = Math.min(S.sessionsPage || 0, pageCount(all.length) - 1);
     const shown = all.slice(S.sessionsPage * PAGE_SIZE, S.sessionsPage * PAGE_SIZE + PAGE_SIZE);
@@ -671,6 +679,7 @@
   const TD_SAY = { todo: "To do", in_progress: "In progress", done: "Done", cancelled: "Cancelled" };
   async function drawWork(force) {
     const b = $("#pbody");
+    if (!b) return;
     if (!$("#wk")) {
       b.innerHTML = `<div class="lx-ph"><h2>Issues</h2><button class="icon-btn" id="wk-ref" title="Refresh">${I("history")}</button><button class="btn sm" id="wk-new">${I("plus")}New</button></div>
         <div class="wk-tabs" id="wk-f"></div><div class="lx-scroll" id="wk"><div class="lx-empty">Loading…</div></div>
@@ -679,9 +688,11 @@
       $("#wk-ref").onclick = () => { S.work = null; drawWork(true); };
       $("#wk-all").onclick = () => openPage("todos");
     }
-    if (!S.work || force) {
+    if (!S.work || force || S.work.repo !== S.repo) {
       const [td, prs] = await Promise.all([api("todos", { limit: 500 }).catch(() => ({})), api("prs").catch(() => ({}))]);
-      S.work = { todos: td.todos || [], counts: td.counts || {}, linear: td.linear || {}, prs: (prs.prs || []), loaded: true };
+      // Todos are kept for every project; this panel is the repo's, so it shows this repo's (and ones with no repo)
+      const mine = (td.todos || []).filter(t => !t.repo || t.repo === S.repo);
+      S.work = { todos: mine, counts: { done: mine.filter(t => t.status === "done").length }, linear: td.linear || {}, prs: (prs.prs || []), loaded: true, repo: S.repo };
     }
     const el = $("#wk");
     if (!el) return;
@@ -745,6 +756,7 @@
   }
   function drawAgent() {
     const b = $("#pbody");
+    if (!b) return;
     const s = S.sess;
     b.innerHTML = `${s ? `<div class="ag-head"><div class="ag-title"><b title="${esc(s.title || "")}">${esc(s.title || "New session")}</b><span><span class="st ${esc(s.state)}">${esc(stateWord(s.state))}</span>${s.branch ? `· ${esc(s.branch)}` : ""}${s.cost ? ` · $${(+s.cost).toFixed(2)}` : ""}</span></div>
         <button class="icon-btn" id="ag-hist" title="Sessions">${I("history")}</button><button class="icon-btn" id="ag-new" title="New session">${I("plus")}</button><button class="icon-btn" id="ag-more" title="Session actions">${I("more")}</button></div>
@@ -1998,12 +2010,15 @@
   }
   async function switchRepo(id) {
     if ((S.tabs.some(t => t.dirty) || edDirty()) && !confirm("You have unsaved files. Switch project anyway?")) return;
-    S.repo = id;
-    try { localStorage.setItem("lfg.repo", id); } catch (e) { /* */ }
+    S.repo = id; S.nav = loadNav(id);
+    if (!PINNED) try { localStorage.setItem("lfg.repo", id); } catch (e) { /* */ }
     Object.keys(hosts).forEach(k => { hosts[k].remove(); delete hosts[k]; }); S.edCur = null; S.sel = null;
+    const termWasOpen = $("#lx-term") && !$("#lx-term").hidden;  // the terminal follows: this repo's shells
+    if (termFrame) { termFrame.remove(); termFrame = null; }
     S.tabs = []; S.active = -1; S.sid = store.get("lfg.luxe.sid." + id, ""); S.sess = null; S.ship = null; S.shipSig = ""; S.work = null; S.commands = null; S.search = { q: "", res: null };
     persist();
     await boot(true);
+    if (termWasOpen) setTerm(true);
   }
 
   /* recent files remember where you've been */
@@ -2038,7 +2053,7 @@
       f = document.createElement("iframe");
       f.className = "host";
       f.title = (PAGE[page] || PAGE.lite)[0];
-      f.src = "/?embed=luxe" + want;
+      f.src = "/?embed=luxe&repo=" + encodeURIComponent(S.repo || "") + want;  // the page shows Luxe's repo, nothing else
       f.addEventListener("load", () => wireHost(f, page));
       $("#hosts").appendChild(f);
       hosts[page] = f;
@@ -2138,7 +2153,7 @@
       termFrame = document.createElement("iframe");
       termFrame.className = "lx-term-f";
       termFrame.title = "Terminal";
-      termFrame.src = "/?embed=luxe&term=1#terminal";
+      termFrame.src = "/?embed=luxe&term=1&repo=" + encodeURIComponent(S.repo || "") + "#terminal";  // this repo's shells
       termFrame.addEventListener("load", () => {
         try {
           const w = termFrame.contentWindow;
@@ -2219,7 +2234,7 @@
   (function repoProxy() {
     const sel = document.createElement("select");
     sel.id = "repo"; sel.hidden = true;
-    sel.onchange = () => switchRepo(sel.value);
+    sel.onchange = () => openRepoTab(sel.value);  // desktop: that repo's own tab; a browser switches in place
     document.body.appendChild(sel);
     const fill = () => { sel.innerHTML = S.repos.map(r => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join(""); sel.value = S.repo; };
     setTimeout(fill, 1500); setInterval(fill, 15000);
@@ -2479,7 +2494,7 @@
       if (st.items.length > NAV_MAX) st.items.shift();
       st.at = st.items.length - 1;
     }
-    store.set("lfg.luxe.nav", { items: st.items.slice(-NAV_MAX), at: st.at });
+    store.set("lfg.luxe.nav." + S.repo, { items: st.items.slice(-NAV_MAX), at: st.at });
   }
   function navGo(entry) {
     if (!entry) return;
@@ -2499,7 +2514,7 @@
     const next = st.at + dir;
     if (next < 0 || next >= st.items.length) return false;
     st.at = next;
-    store.set("lfg.luxe.nav", { items: st.items.slice(-NAV_MAX), at: st.at });
+    store.set("lfg.luxe.nav." + S.repo, { items: st.items.slice(-NAV_MAX), at: st.at });
     navGo(st.items[st.at]);
     return true;
   }
@@ -2624,7 +2639,7 @@
     })();
     drawTop(); drawRail(); drawStatus();
     if (S.welcome) { drawWelcome(); return; }
-    try { localStorage.setItem("lfg.repo", S.repo); } catch (e) { /* */ }
+    if (!PINNED) try { localStorage.setItem("lfg.repo", S.repo); } catch (e) { /* */ }
     $("#mview").innerHTML = `<div class="home"><div class="home-in" style="align-items:center">${MARK("mark")}<span class="shimmer">Opening ${esc(repoName())}…</span></div></div>`;
     await Promise.all([loadTree(), refreshShip(true), loadSessions()]);
     api("desktop_status").then(d => { if (d && d.limits) { S.limits = d.limits; drawTop(); } }).catch(() => {});
@@ -2650,6 +2665,6 @@
     ev.listen("lfg-notification-click", e => { const p = (e && e.payload) || {}; go(p.href, p.repo); }).catch(() => {});
     ev.listen("lfg-go", e => go(e && e.payload)).catch(() => {});
   })();
-  window.__luxe = { S, openPage, openSession, openFile: (p, o) => openFile(p, o), openDiff, palette, setPanel, commitSheet, prSheet, issueSheet };  // for scripts and debugging
+  window.__luxe = { S, openPage, switchRepo, openSession, openFile: (p, o) => openFile(p, o), openDiff, palette, setPanel, commitSheet, prSheet, issueSheet };  // for scripts and debugging
   boot();
 })();

@@ -236,3 +236,26 @@ class SideSessionTest(unittest.TestCase):
             self.assertTrue(CS.is_side(t), t)
         for t in ("Fix the login bug", "AI review of PR #x", "Ask about caching", "", None):
             self.assertFalse(CS.is_side(t), t)
+
+
+class LuxeRepoPinTest(unittest.TestCase):
+    """Luxe's hosted pages (Code, Reviews, Brain, the terminal) show Luxe's repo, never the shared "last repo":
+    the desktop shell's globals reach only the top page, so the repo goes in each frame's URL."""
+
+    def _asset(self, name):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "plugin", "lib", "lfgcore", "ui_assets", name), encoding="utf-8") as f:
+            return f.read()
+
+    def test_frames_carry_the_repo_and_pages_pin_to_it(self):
+        lx, app = self._asset("luxe.js"), self._asset("app.js")
+        self.assertIn('"/?embed=luxe&repo=" + encodeURIComponent(S.repo', lx)
+        self.assertIn('"/?embed=luxe&term=1&repo=" + encodeURIComponent(S.repo', lx)
+        self.assertIn('(LUXE_EMBED ? new URLSearchParams(location.search).get("repo")', app)
+        self.assertLess(app.index("const LUXE_EMBED"), app.index("const TAB_REPO"))
+
+    def test_a_repo_tab_never_writes_the_shared_repo(self):
+        lx = self._asset("luxe.js")
+        self.assertIn("if (!PINNED) store.set(\"lfg.luxe.repo\"", lx)
+        self.assertNotRegex(lx, r'(?<!if \(!PINNED\) )try \{ localStorage\.setItem\("lfg\.repo"')
+        self.assertIn('store.set("lfg.luxe.nav." + S.repo', lx)
